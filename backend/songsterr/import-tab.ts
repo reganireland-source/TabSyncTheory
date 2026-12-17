@@ -51,6 +51,28 @@ export interface ImportTabResult {
     songsterr: { songId: number; revisionId: number; url: string };
 }
 
+/**
+ * Songsterr sometimes puts a network behind a reCAPTCHA gate
+ * (HTTP 429 + `X-Gate: challenge`). Passing that check in a browser stores a
+ * cookie for songsterr.com; setting SONGSTERR_COOKIE to that browser's raw
+ * `Cookie` request header lets these server-side requests through as well.
+ */
+function withSongsterrCookie(headers: Record<string, string>): Record<string, string> {
+    const cookie = Deno.env.get("SONGSTERR_COOKIE")?.trim();
+    return cookie ? { ...headers, "Cookie": cookie } : headers;
+}
+
+const SONGSTERR_GATE_MESSAGE = "Songsterr is asking for a human verification (reCAPTCHA) for this network. " +
+    'Open the song on songsterr.com in your browser, complete the "Quick check", then try the import again. ' +
+    "If it still fails, copy the site's Cookie request header from your browser's dev tools and set SONGSTERR_COOKIE to it.";
+
+function songsterrGateError(response: Response): Error | null {
+    if (response.status === 429 || response.headers.get("x-gate") === "challenge") {
+        return new Error(SONGSTERR_GATE_MESSAGE);
+    }
+    return null;
+}
+
 export function isSongsterrUrl(url: unknown): url is string {
     return typeof url === "string" && SONGSTERR_URL_REGEX.test(url);
 }
@@ -124,9 +146,9 @@ function parseStateMeta(html: string): SongsterrStateMetaCurrent {
 }
 
 async function fetchStateMeta(url: string): Promise<SongsterrStateMetaCurrent> {
-    const response = await fetchWithTimeout(url, BROWSER_DOCUMENT_HEADERS);
+    const response = await fetchWithTimeout(url, withSongsterrCookie(BROWSER_DOCUMENT_HEADERS));
     if (!response.ok) {
-        throw new Error(`Failed to fetch Songsterr page (${response.status})`);
+        throw songsterrGateError(response) ?? new Error(`Failed to fetch Songsterr page (${response.status})`);
     }
     const html = await response.text();
     return parseStateMeta(html);

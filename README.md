@@ -123,6 +123,19 @@ executable. Launching it again while it is already running just re-opens the app
 4. **Play it** — back on the tab, select the audio and press play. Use _Practice_ for slowed/looped/progressive-speed practice.
 5. **(Optional) Guitar Pro** — click **Export .gp** in the audio view, then open it in Guitar Pro 8.
 
+## Troubleshooting
+
+### Songsterr import fails with a "human verification" message
+
+Songsterr sometimes puts a network behind a reCAPTCHA "Quick check" (HTTP `429` with `X-Gate: challenge`); the importer cannot solve that automatically.
+
+1. Open the song on [songsterr.com](https://www.songsterr.com) in your browser and complete the check.
+2. Try the import again.
+3. If it still fails, open DevTools → **Network** → any `songsterr.com` request → **Request Headers** → copy the full `Cookie` value, and set it as `SONGSTERR_COOKIE` in a `.env` file next to the app
+   (or as an environment variable). The importer will send that cookie with its Songsterr requests.
+
+Switching networks (e.g. a phone hotspot or VPN) also clears the gate.
+
 ## Where files live
 
 Everything is stored under `data/` (git-ignored):

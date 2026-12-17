@@ -86,12 +86,28 @@ export function songIdFromOriginalFilename(originalFilename: string | undefined)
     return m ? Number(m[1]) : null;
 }
 
+/**
+ * Songsterr's reCAPTCHA gate (HTTP 429 + `X-Gate: challenge`) can be passed by
+ * sending the browser's songsterr.com cookie header via SONGSTERR_COOKIE.
+ */
+function songsterrApiHeaders(): Record<string, string> {
+    const cookie = Deno.env.get("SONGSTERR_COOKIE")?.trim();
+    return cookie ? { ...API_HEADERS, "Cookie": cookie } : API_HEADERS;
+}
+
 async function fetchJson<T>(url: string): Promise<T> {
     const response = await fetch(url, {
-        headers: API_HEADERS,
+        headers: songsterrApiHeaders(),
         signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
     });
     if (!response.ok) {
+        if (response.status === 429 || response.headers.get("x-gate") === "challenge") {
+            throw new Error(
+                "Songsterr is asking for a human verification (reCAPTCHA) for this network. " +
+                    'Open songsterr.com in your browser, complete the "Quick check", then try again ' +
+                    "(or set SONGSTERR_COOKIE to your browser's songsterr.com Cookie header).",
+            );
+        }
         throw new Error(`Songsterr API ${response.status} for ${url}`);
     }
     return await response.json() as T;
