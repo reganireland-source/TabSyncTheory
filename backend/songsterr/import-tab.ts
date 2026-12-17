@@ -1,6 +1,7 @@
 import * as cheerio from "cheerio";
 import type { ConversionWarning, SongsterrRevisionTrackInput, SongsterrRevisionTrackPayload, SongsterrStateMetaCurrent, SongsterrStateMetaCurrentTrack } from "./types.ts";
 import { SongsterrToAlphaTabConverter } from "./converter.ts";
+import { getSongsterrCookie } from "./cookie.ts";
 
 const SONGSTERR_URL_REGEX = /^https:\/\/www\.songsterr\.com\/a\/wsa\/.*/;
 
@@ -54,11 +55,11 @@ export interface ImportTabResult {
 /**
  * Songsterr sometimes puts a network behind a reCAPTCHA gate
  * (HTTP 429 + `X-Gate: challenge`). Passing that check in a browser stores a
- * cookie for songsterr.com; setting SONGSTERR_COOKIE to that browser's raw
- * `Cookie` request header lets these server-side requests through as well.
+ * cookie for songsterr.com; the Settings UI (or SONGSTERR_COOKIE) can supply
+ * that browser's raw `Cookie` request header so these requests get through.
  */
 function withSongsterrCookie(headers: Record<string, string>): Record<string, string> {
-    const cookie = Deno.env.get("SONGSTERR_COOKIE")?.trim();
+    const cookie = getSongsterrCookie();
     return cookie ? { ...headers, "Cookie": cookie } : headers;
 }
 

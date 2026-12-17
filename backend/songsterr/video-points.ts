@@ -11,6 +11,7 @@
  */
 
 import type { TimelinePerformedBar } from "./timeline.ts";
+import { getSongsterrCookie } from "./cookie.ts";
 
 const SONGSTERR_API_BASE = "https://www.songsterr.com";
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -88,24 +89,47 @@ export function songIdFromOriginalFilename(originalFilename: string | undefined)
 
 /**
  * Songsterr's reCAPTCHA gate (HTTP 429 + `X-Gate: challenge`) can be passed by
- * sending the browser's songsterr.com cookie header via SONGSTERR_COOKIE.
+ * sending the browser's songsterr.com cookie header (from Settings/SONGSTERR_COOKIE).
  */
 function songsterrApiHeaders(): Record<string, string> {
-    const cookie = Deno.env.get("SONGSTERR_COOKIE")?.trim();
+    const cookie = getSongsterrCookie();
     return cookie ? { ...API_HEADERS, "Cookie": cookie } : API_HEADERS;
 }
 
+// After Songsterr responds with a gate, stop hitting it for a while so the
+// flagged network is not hammered further.
+const GATE_COOLDOWN_MS = 10 * 60 * 1000;
+let gateUntil = 0;
+
+/** Clear a gate cooldown, e.g. after the user supplies a valid cookie. */
+export function resetSongsterrGate(): void {
+    gateUntil = 0;
+}
+
+// Songsterr metadata and video-points are stable; cache them so normal use
+// (opening tab config pages) does not trigger the anti-bot gate.
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const metaCache = new Map<number, { at: number; value: SongsterrMeta }>();
+const pointsCache = new Map<string, { at: number; value: SongsterrVideoPointEntry[] }>();
+
 async function fetchJson<T>(url: string): Promise<T> {
+    if (Date.now() < gateUntil) {
+        throw new Error(
+            "Songsterr recently asked for a human verification on this network; " +
+                "waiting a few minutes before retrying. You can also set the Songsterr cookie in Settings.",
+        );
+    }
     const response = await fetch(url, {
         headers: songsterrApiHeaders(),
         signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
     });
     if (!response.ok) {
         if (response.status === 429 || response.headers.get("x-gate") === "challenge") {
+            gateUntil = Date.now() + GATE_COOLDOWN_MS;
             throw new Error(
                 "Songsterr is asking for a human verification (reCAPTCHA) for this network. " +
-                    'Open songsterr.com in your browser, complete the "Quick check", then try again ' +
-                    "(or set SONGSTERR_COOKIE to your browser's songsterr.com Cookie header).",
+                    'Open songsterr.com in your browser, complete the "Quick check", then set your ' +
+                    "songsterr.com Cookie header in Settings → Songsterr (or the SONGSTERR_COOKIE env var).",
             );
         }
         throw new Error(`Songsterr API ${response.status} for ${url}`);
@@ -114,6 +138,11 @@ async function fetchJson<T>(url: string): Promise<T> {
 }
 
 export async function fetchSongsterrMeta(songId: number): Promise<SongsterrMeta> {
+    const cached = metaCache.get(songId);
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+        return cached.value;
+    }
+
     const meta = await fetchJson<{
         songId: number;
         revisionId: number;
@@ -123,7 +152,7 @@ export async function fetchSongsterrMeta(songId: number): Promise<SongsterrMeta>
         tracks?: { name?: string; instrument?: string }[];
     }>(`${SONGSTERR_API_BASE}/api/meta/${songId}`);
 
-    return {
+    const result: SongsterrMeta = {
         songId: meta.songId ?? songId,
         revisionId: meta.revisionId,
         artist: meta.artist ?? "",
@@ -131,19 +160,26 @@ export async function fetchSongsterrMeta(songId: number): Promise<SongsterrMeta>
         image: meta.image,
         tracks: Array.isArray(meta.tracks) ? meta.tracks : [],
     };
+    metaCache.set(songId, { at: Date.now(), value: result });
+    return result;
 }
 
 export async function fetchSongsterrVideoPoints(
     songId: number,
     revisionId: number,
 ): Promise<SongsterrVideoPointEntry[]> {
+    const key = `${songId}:${revisionId}`;
+    const cached = pointsCache.get(key);
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+        return cached.value;
+    }
+
     const entries = await fetchJson<SongsterrVideoPointEntry[]>(
         `${SONGSTERR_API_BASE}/api/video-points/${songId}/${revisionId}/list`,
     );
-    if (!Array.isArray(entries)) {
-        return [];
-    }
-    return entries.filter((e) => typeof e?.videoId === "string" && Array.isArray(e?.points));
+    const result = Array.isArray(entries) ? entries.filter((e) => typeof e?.videoId === "string" && Array.isArray(e?.points)) : [];
+    pointsCache.set(key, { at: Date.now(), value: result });
+    return result;
 }
 
 function featureLabel(feature: string | null): string {

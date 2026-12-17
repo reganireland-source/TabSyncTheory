@@ -21,5 +21,8 @@ export const SettingSchema = z.object({
     guitarSoundFont: z.string().default(""),
     // MIDI program (0-based) the metal-guitar preset lives at. 30 = Distortion Guitar.
     guitarProgram: z.number().int().min(0).max(127).default(30),
+    // Optional songsterr.com Cookie request header, used to get past Songsterr's
+    // reCAPTCHA "Quick check" when a network is flagged. Empty = don't send one.
+    songsterrCookie: z.string().default(""),
 });
 export type Setting = z.infer<typeof SettingSchema>;

@@ -44,6 +44,8 @@ import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube 
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
 import { getSoundFontPath, listSoundFonts } from "./soundfonts.ts";
+import { setSongsterrCookie } from "./songsterr/cookie.ts";
+import { resetSongsterrGate } from "./songsterr/video-points.ts";
 
 let httpServer: ServerType;
 
@@ -55,6 +57,16 @@ export async function main() {
     }
 
     await migrate();
+
+    // Apply the Songsterr session cookie saved in Settings (if any), so
+    // Songsterr imports and reference-sync work without re-pasting it.
+    try {
+        const settingEntry = await kv.get(["user_setting", "local-user"]);
+        const setting = settingEntry.value as { songsterrCookie?: unknown } | null;
+        setSongsterrCookie(setting?.songsterrCookie);
+    } catch {
+        // best effort
+    }
 
     const frontendDir = getFrontendDir();
 
@@ -960,6 +972,8 @@ export async function main() {
             const session = await getCurrentSession(c);
             const body = await c.req.json();
             await kv.set(["user_setting", session.user.id], body);
+            setSongsterrCookie((body as { songsterrCookie?: unknown }).songsterrCookie);
+            resetSongsterrGate();
             return c.json({ ok: true });
         } catch (e) {
             return generalError(c, e);

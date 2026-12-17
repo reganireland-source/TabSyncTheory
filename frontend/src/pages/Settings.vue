@@ -27,6 +27,7 @@ export default defineComponent({
                 guitarSoundFont: "",
                 guitarProgram: 30,
                 groupByTuning: false,
+                songsterrCookie: "",
             },
             soundFonts: [],
             isProcessing: false,
@@ -306,6 +307,24 @@ export default defineComponent({
             <div class="form-text">
                 Tuning is detected from the tab file when it is imported (e.g. Standard, Drop C, Drop B, Drop C#).
                 With both options on, your library is grouped by artist and then by tuning.
+            </div>
+        </div>
+
+        <h2 class="mt-5 mb-4">Songsterr</h2>
+
+        <div class="mb-3">
+            <label for="songsterrCookie" class="form-label">Songsterr cookie <span class="text-secondary">(optional)</span></label>
+            <textarea
+                id="songsterrCookie"
+                class="form-control font-monospace"
+                rows="3"
+                v-model="setting.songsterrCookie"
+                placeholder="Paste your songsterr.com Cookie request header here"
+            ></textarea>
+            <div class="form-text">
+                Songsterr sometimes asks for a human verification ("Quick check") on a network. Open songsterr.com in your
+                browser and complete the check, then copy the <code>Cookie</code> request header (DevTools → Network → any
+                songsterr.com request) and paste it here, then <strong>Save to Server</strong>. The importer will reuse it.
             </div>
         </div>
 
