@@ -20,6 +20,9 @@ import { isLoggedIn } from "../auth-client.js";
 import { getKeySignature } from "../util.ts";
 import { countIn } from "../count-in.ts";
 import { setupSelection } from "../selection.ts";
+import LyricsPanel from "../components/LyricsPanel.vue";
+import WidgetGrid from "../components/WidgetGrid.vue";
+import { defaultLayout, getWidgetDef, newLayoutItem, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
 const alphaTab = await import("@coderline/alphatab");
 const { ScrollMode, StaveProfile } = alphaTab;
@@ -49,7 +52,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -84,6 +87,11 @@ export default defineComponent({
             youtubeList: [],
             audioList: [],
             audio: {},
+            // Position (seconds) of the audio recording, for lyric tracking
+            mediaTime: 0,
+            // Widget positions for this song; empty until loaded
+            layout: [],
+            hasSavedLayout: false,
             scrollMode: ScrollMode.Continuous,
             keySignature: "",
             playbackRange: null,
@@ -125,6 +133,11 @@ export default defineComponent({
         };
     },
     computed: {
+        // Closeable widgets that are not currently on the page
+        hiddenWidgets() {
+            return widgetDefs.filter((def) => def.removable && !this.layout.some((item) => item.i === def.id));
+        },
+
         animatedCursor() {
             return this.setting.cursor === "animated" || this.setting.scrollMode === ScrollMode.Smooth;
         },
@@ -489,6 +502,10 @@ export default defineComponent({
             }
 
             const tempToken = await this.getTempToken();
+
+            // The score container only exists once the grid has rendered
+            await this.loadLayout();
+            await this.$nextTick();
 
             // Requested trackID may be invalid, so we need to get the actual trackID used
             trackID = await this.initContainer(tempToken, trackID);
@@ -943,6 +960,8 @@ export default defineComponent({
                         soundFont: "/soundfont/sonivox.sf2",
                         // Avoid initial scroll jump in scroll mode, which make it unable to see the title
                         scrollMode: ScrollMode.Off,
+                        // The tab scrolls inside its widget, not the page
+                        scrollElement: this.$refs.tabScroll,
                         scrollOffsetY: -50,
                         playerMode: alphaTab.PlayerMode.EnabledSynthesizer,
                     },
@@ -1339,6 +1358,64 @@ export default defineComponent({
             this.closeAllList();
         },
 
+        async loadLayout() {
+            let saved = null;
+            try {
+                const res = await fetch(baseURL + `/api/tab/${this.tabID}/layout`, { credentials: "include" });
+                const data = await res.json();
+                saved = data.ok ? data.layout : null;
+            } catch (e) {
+                console.error("[layout] load failed, using default:", e);
+            }
+            this.hasSavedLayout = !!saved;
+            this.layout = saved
+                ? sanitizeLayout(saved.widgets.map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h })))
+                : defaultLayout();
+        },
+
+        // Called after the user moves, resizes, adds or removes a widget
+        saveLayout() {
+            window.clearTimeout(this.layoutSaveTimer);
+            this.layoutSaveTimer = window.setTimeout(async () => {
+                const widgets = this.layout.map(({ i, x, y, w, h }) => ({ id: i, x, y, w, h }));
+                try {
+                    await fetch(baseURL + `/api/tab/${this.tabID}/layout`, {
+                        method: "POST",
+                        credentials: "include",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ widgets }),
+                    });
+                    this.hasSavedLayout = true;
+                } catch (e) {
+                    console.error("[layout] save failed:", e);
+                }
+            }, 500);
+        },
+
+        addWidget(id) {
+            this.layout = [...this.layout, newLayoutItem(getWidgetDef(id), this.layout)];
+            this.saveLayout();
+        },
+
+        removeWidget(id) {
+            this.layout = this.layout.filter((item) => item.i !== id);
+            this.saveLayout();
+        },
+
+        async resetLayout() {
+            window.clearTimeout(this.layoutSaveTimer);
+            await fetch(baseURL + `/api/tab/${this.tabID}/layout`, { method: "DELETE", credentials: "include" });
+            this.hasSavedLayout = false;
+            this.layout = defaultLayout();
+        },
+
+        // Jump the recording (and so the tab cursor) to a time in seconds
+        seekAudio(seconds) {
+            if (this.currentAudio.startsWith("audio-") && this.$refs.audioPlayer) {
+                this.$refs.audioPlayer.currentTime = seconds;
+            }
+        },
+
         async initAudio(filename) {
             if (!this.api) {
                 return;
@@ -1381,6 +1458,7 @@ export default defineComponent({
 
                 let updateTimer = 0;
                 const onTimeUpdate = () => {
+                    this.mediaTime = audioPlayer.currentTime;
                     // Synth output lacks updatePosition during source switches
                     this.api?.player?.output?.updatePosition?.(
                         audioPlayer.currentTime * 1000,
@@ -1980,7 +2058,31 @@ export default defineComponent({
         <div class="key-signature badge bg-secondary" v-if="keySignature && setting.showKeySignature">
             {{ keySignature }}
         </div>
-        <div ref="bassTabContainer" v-pre></div>
+        <div class="layout-bar">
+            <button v-for="def in hiddenWidgets" :key="def.id" @click="addWidget(def.id)">+ {{ def.title }}</button>
+            <button v-if="hasSavedLayout" @click="resetLayout()">Reset layout</button>
+        </div>
+
+        <WidgetGrid
+            v-if="layout.length > 0"
+            v-model:layout="layout"
+            :light='setting.scoreColor === "light"'
+            @changed="saveLayout()"
+            @remove="removeWidget"
+        >
+            <template #tab>
+                <div class="tab-scroll" ref="tabScroll">
+                    <div ref="bassTabContainer" v-pre></div>
+                </div>
+            </template>
+            <template #lyrics>
+                <LyricsPanel
+                    :tab-id="String(tabID)"
+                    :time='currentAudio.startsWith("audio-") ? mediaTime : null'
+                    @seek="seekAudio"
+                />
+            </template>
+        </WidgetGrid>
 
         <!-- Just add a margin, don't let youtube player overlay the tab -->
         <div :class='{ "yt-margin": currentAudio.startsWith(`youtube-`) }'></div>
@@ -2176,6 +2278,35 @@ $youtube-height: 200px;
             color: #333;
         }
     }
+}
+
+.layout-bar {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    min-height: 4px;
+    margin-bottom: 4px;
+
+    button {
+        background: none;
+        border: 1px solid rgba(128, 128, 128, 0.4);
+        border-radius: 4px;
+        color: inherit;
+        font-size: 0.75rem;
+        padding: 1px 8px;
+        opacity: 0.7;
+        cursor: pointer;
+
+        &:hover {
+            opacity: 1;
+        }
+    }
+}
+
+// The score scrolls here (alphaTab's scrollElement), inside its widget
+.tab-scroll {
+    height: 100%;
+    overflow-y: auto;
 }
 
 .yt-margin {

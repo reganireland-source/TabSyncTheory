@@ -34,7 +34,7 @@ async function workerScriptPath(): Promise<string> {
  * app still runs if the venv has not been created (the worker deps must then be
  * installed in that interpreter).
  */
-async function resolveWorkerPython(): Promise<string> {
+export async function resolveWorkerPython(): Promise<string> {
     const ext = Deno.build.os === "windows" ? "Scripts/python.exe" : "bin/python";
     const candidates: string[] = [];
     if (Deno.build.standalone) {

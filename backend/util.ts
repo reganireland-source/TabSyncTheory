@@ -97,6 +97,7 @@ export function start(path: string) {
 const WORKER_SCRIPT_FILES = [
     "analyze.py",
     "spotify_search.py",
+    "fetch_lyrics.py",
     "validate.py",
     "requirements.txt",
 ];

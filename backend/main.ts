@@ -42,6 +42,8 @@ import { importTabFromUrl } from "./songsterr/import-tab.ts";
 import { applyExactSync, autoApplyBestSource, listSourcesForTab } from "./songsterr/reference-sync.ts";
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
+import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
+import { getLayout, LayoutSchema, resetLayout, saveLayout } from "./layout.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
 import { getSoundFontPath, listSoundFonts } from "./soundfonts.ts";
 import { setSongsterrCookie } from "./songsterr/cookie.ts";
@@ -238,6 +240,10 @@ export async function main() {
                 console.error(`[songsterr] auto exact-sync failed for tab ${id}:`, e);
             });
 
+            fetchLyrics(id).catch((e) => {
+                console.error(`[lyrics] auto fetch failed for tab ${id}:`, e);
+            });
+
             return c.json({
                 ok: true,
                 id,
@@ -396,6 +402,96 @@ export async function main() {
                 audioList: config.audio,
                 filePath,
             });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Widget layout for a song: `layout` is null while the default is in use.
+    app.get("/api/tab/:id/layout", async (c) => {
+        try {
+            const id = c.req.param("id");
+            const config = await getConfigJSON(id, true);
+            if (!config) {
+                throw new Error("Config.json not found");
+            }
+            if (!config.tab.public) {
+                await checkLogin(c);
+            }
+            return c.json({ ok: true, layout: await getLayout(id) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    app.post("/api/tab/:id/layout", async (c) => {
+        try {
+            await checkLogin(c);
+            const id = c.req.param("id");
+            await checkTabExists(id);
+            await saveLayout(id, LayoutSchema.parse(await c.req.json()));
+            return c.json({ ok: true });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Back to the default layout
+    app.delete("/api/tab/:id/layout", async (c) => {
+        try {
+            await checkLogin(c);
+            const id = c.req.param("id");
+            await checkTabExists(id);
+            await resetLayout(id);
+            return c.json({ ok: true });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Lyrics for a tab: `lyrics` is null until a lookup has run once.
+    app.get("/api/tab/:id/lyrics", async (c) => {
+        try {
+            const id = c.req.param("id");
+            const config = await getConfigJSON(id, true);
+            if (!config) {
+                throw new Error("Config.json not found");
+            }
+            if (!config.tab.public) {
+                await checkLogin(c);
+            }
+            return c.json({ ok: true, lyrics: await getLyrics(id) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Look the lyrics up again (also used for the first, automatic lookup)
+    app.post("/api/tab/:id/lyrics/fetch", async (c) => {
+        try {
+            await checkLogin(c);
+            return c.json({ ok: true, lyrics: await fetchLyrics(c.req.param("id")) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Nudge lyric timing, in seconds
+    app.post("/api/tab/:id/lyrics/offset", async (c) => {
+        try {
+            await checkLogin(c);
+            const id = c.req.param("id");
+            const offset = Number((await c.req.json())?.offset);
+            if (!Number.isFinite(offset)) {
+                throw new Error("offset must be a number");
+            }
+            const lyrics = await getLyrics(id);
+            if (!lyrics) {
+                throw new Error("No lyrics for this tab");
+            }
+            lyrics.offset = offset;
+            await saveLyrics(id, lyrics);
+            return c.json({ ok: true });
         } catch (e) {
             return generalError(c, e);
         }
