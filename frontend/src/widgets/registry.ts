@@ -1,7 +1,8 @@
 /**
  * Widgets a song page can show. The grid itself lives in WidgetGrid.vue; this
  * file only says what exists and where things go by default. To add a widget:
- * add an entry here, then give Tab.vue a slot with the same id.
+ * add an entry here, put it in a row of `defaultRows` if it should start on the
+ * page, then give Tab.vue a slot with the same id.
  */
 
 export const GRID_COLS = 12;
@@ -15,7 +16,7 @@ export interface WidgetDef {
     removable: boolean;
     minW: number;
     minH: number;
-    /** Default size in grid cells. A height of 0 means "fill the screen". */
+    /** Size in grid cells when the widget is (re-)added by hand. A height of 0 means "fill the screen". */
     w: number;
     h: number;
 }
@@ -23,6 +24,24 @@ export interface WidgetDef {
 export const widgetDefs: WidgetDef[] = [
     { id: "tab", title: "Tab", removable: false, minW: 4, minH: 8, w: 8, h: 0 },
     { id: "lyrics", title: "Lyrics", removable: true, minW: 2, minH: 6, w: 4, h: 0 },
+    { id: "key", title: "Key", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
+    { id: "legend", title: "Colors", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
+    { id: "chords", title: "Chords", removable: true, minW: 4, minH: 8, w: 6, h: 12 },
+];
+
+/**
+ * The layout of a song nobody has arranged yet: the harmony widgets tiled across the top
+ * (chords, key, colours), the score and its lyrics underneath. Widths in each row add up to 12.
+ */
+const defaultRows: { height: number; items: { id: string; w: number }[] }[] = [
+    {
+        height: 12,
+        items: [{ id: "chords", w: 6 }, { id: "key", w: 3 }, { id: "legend", w: 3 }],
+    },
+    {
+        height: 0, // fill the screen
+        items: [{ id: "tab", w: 8 }, { id: "lyrics", w: 4 }],
+    },
 ];
 
 /** vue-grid-layout style item: `i` is the widget id. */
@@ -50,27 +69,42 @@ function fullHeight(def: WidgetDef): number {
     return def.h > 0 ? def.h : rowsToFillScreen();
 }
 
-/** Widgets side by side, left to right, in registry order. */
 export function defaultLayout(): LayoutItem[] {
-    let x = 0;
-    return widgetDefs.map((def) => {
-        const item = { i: def.id, x, y: 0, w: def.w, h: fullHeight(def) };
-        x += def.w;
-        return item;
-    });
+    const items: LayoutItem[] = [];
+    let y = 0;
+    for (const row of defaultRows) {
+        // The score row is never shorter than a few systems, even on a small window
+        const height = row.height > 0 ? row.height : Math.max(14, rowsToFillScreen());
+        let x = 0;
+        for (const { id, w } of row.items) {
+            items.push({ i: id, x, y, w, h: height });
+            x += w;
+        }
+        y += height;
+    }
+    return items;
+}
+
+function overlaps(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
 /**
- * A new item for a widget being added: beside the top row when there is room
- * for its default width, otherwise under everything else.
+ * A new item for a widget being added: the first free spot (top to bottom, then
+ * left to right) that fits it, or under everything else if there isn't one.
  */
 export function newLayoutItem(def: WidgetDef, existing: LayoutItem[]): LayoutItem {
-    const topRowEnd = existing.filter((item) => item.y === 0).reduce((max, item) => Math.max(max, item.x + item.w), 0);
-    if (topRowEnd + def.w <= GRID_COLS) {
-        return { i: def.id, x: topRowEnd, y: 0, w: def.w, h: fullHeight(def) };
-    }
+    const h = fullHeight(def);
     const bottom = existing.reduce((max, item) => Math.max(max, item.y + item.h), 0);
-    return { i: def.id, x: 0, y: bottom, w: def.w, h: Math.min(fullHeight(def), 16) };
+    for (let y = 0; y <= bottom; y++) {
+        for (let x = 0; x + def.w <= GRID_COLS; x++) {
+            const candidate = { i: def.id, x, y, w: def.w, h };
+            if (!existing.some((item) => overlaps(candidate, item))) {
+                return candidate;
+            }
+        }
+    }
+    return { i: def.id, x: 0, y: bottom, w: def.w, h };
 }
 
 /**

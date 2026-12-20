@@ -3,6 +3,7 @@ import vue from "@vitejs/plugin-vue";
 import { alphaTab } from "@coderline/alphatab-vite";
 import viteCompression from "vite-plugin-compression";
 import { visualizer } from "rollup-plugin-visualizer";
+import { tabNoteNames } from "./vite-plugin-tab-note-names.ts";
 
 // @ts-ignore
 import * as jsonc from "jsr:@std/jsonc";
@@ -27,6 +28,7 @@ export default defineConfig({
     plugins: [
         vue(),
         alphaTab(),
+        tabNoteNames(),
         viteCompression({
             algorithm: "gzip",
             filter: viteCompressionFilter,
@@ -41,6 +43,11 @@ export default defineConfig({
             filename: "../data/stats.html",
         }),
     ],
+
+    // alphaTab renders in a Web Worker, which is built separately and needs the patch too
+    worker: {
+        plugins: () => [tabNoteNames()],
+    },
 
     server: {
         host: "0.0.0.0",

@@ -12,7 +12,7 @@ import {
     releaseWakeLock,
     requestWakeLock,
 } from "../app.js";
-import { defineComponent } from "vue";
+import { defineComponent, markRaw } from "vue";
 import { BDropdown, BDropdownDivider, BDropdownItem } from "bootstrap-vue-next";
 import { notify } from "../notify.js";
 import { FontAwesomeIcon } from "@fortawesome/vue-fontawesome";
@@ -22,6 +22,12 @@ import { countIn } from "../count-in.ts";
 import { setupSelection } from "../selection.ts";
 import LyricsPanel from "../components/LyricsPanel.vue";
 import WidgetGrid from "../components/WidgetGrid.vue";
+import KeyWidget from "../components/KeyWidget.vue";
+import ChordWidget from "../components/ChordWidget.vue";
+import LegendWidget from "../components/LegendWidget.vue";
+import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
+import { analyzeScore, barSegments } from "../theory/analyze.ts";
+import { NOTE_NAMES_PROFILE_OFFSET } from "../note-names.ts";
 import { defaultLayout, getWidgetDef, newLayoutItem, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
 const alphaTab = await import("@coderline/alphatab");
@@ -52,7 +58,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -89,6 +95,19 @@ export default defineComponent({
             audio: {},
             // Position (seconds) of the audio recording, for lyric tracking
             mediaTime: 0,
+            // Show a note-name tab staff under the tab staff (remembered per song)
+            noteNames: false,
+            // Chord names above the tab staff, as in standard notation (remembered per song). Numerals are opt-in.
+            chordsOnTab: true,
+            chordNumeralsOnTab: false,
+            // Key and chord analysis of the whole song, and where playback is (for the Key and Chords widgets)
+            analysis: null,
+            crossCheckKey: true,
+            playPos: { bar: 0, tick: 0 },
+            // How notes are coloured on each staff: "chord" (role in the chord), "key" (degree in the
+            // key), "string" (one colour per string), or "none". The note staff is the mirror under the tab.
+            colorTab: "chord",
+            colorNotes: "key",
             // Widget positions for this song; empty until loaded
             layout: [],
             hasSavedLayout: false,
@@ -399,6 +418,17 @@ export default defineComponent({
         this.setting = getSetting();
         this.toolbarHidden = this.setting.toolbarAutoHide;
         this.tabID = this.$route.params.id;
+            this.noteNames = this.getConfig("noteNames", false);
+            this.chordsOnTab = this.getConfig("chordsOnTab", true);
+            this.chordNumeralsOnTab = this.getConfig("chordNumeralsOnTab", false);
+            this.crossCheckKey = this.getConfig("crossCheckKey", true);
+            try {
+                const saved = JSON.parse(localStorage.getItem("noteColorModes") ?? "{}");
+                this.colorTab = saved.tab ?? this.colorTab;
+                this.colorNotes = saved.notes ?? this.colorNotes;
+            } catch (e) {
+                // keep the defaults
+            }
         const urlParams = new URLSearchParams(window.location.search);
 
         try {
@@ -994,6 +1024,11 @@ export default defineComponent({
                 this.selectionController = setupSelection(this.$refs.bassTabContainer, this.api);
 
                 // Used for showing/hiding the "Restart" button
+                // Where playback is, for the widgets that follow along
+                this.api.playedBeatChanged.on((beat) => {
+                    this.playPos = { bar: beat.voice.bar.index, tick: beat.playbackStart };
+                });
+
                 this.api.playbackRangeChanged.on(() => {
                     this.playbackRange = this.api.playbackRange;
                 });
@@ -1047,7 +1082,10 @@ export default defineComponent({
                 this.api.scoreLoaded.on(async (score) => {
                     console.log("Score loaded");
 
+                    // The analysis comes first: the colours are worked out from it
+                    this.runAnalysis(score);
                     this.applyColors(score);
+                    this.applyChordOverlay(score);
 
                     // Track
                     // -1: never picked; auto-select the preferred instrument track
@@ -1234,43 +1272,80 @@ export default defineComponent({
         },
 
         // Style the score with custom colors
+        /**
+         * Colour every note. The tab staff and the note-name staff under it have separate colour
+         * slots, so each can use its own scheme (this.colorTab / this.colorNotes).
+         */
         applyColors(score) {
-            let stringColors = {
-                1: alphaTab.model.Color.fromJson("#bf3732"),
-                2: alphaTab.model.Color.fromJson("#fff800"),
-                3: alphaTab.model.Color.fromJson("#0080ff"),
-                4: alphaTab.model.Color.fromJson("#e07b39"),
-                5: alphaTab.model.Color.fromJson("#2A8E08"),
-                6: alphaTab.model.Color.fromJson("#A349A4"),
+            const Color = alphaTab.model.Color;
+            const colors = new Map();
+            const color = (hex) => {
+                if (!colors.has(hex)) {
+                    colors.set(hex, Color.fromJson(hex));
+                }
+                return colors.get(hex);
             };
 
-            if (this.setting.scoreColor === "light") {
-                stringColors[2] = alphaTab.model.Color.fromJson("#b5a33a");
-            }
+            let stringColors = {
+                1: "#bf3732",
+                2: this.setting.scoreColor === "light" ? "#b5a33a" : "#fff800",
+                3: "#0080ff",
+                4: "#e07b39",
+                5: "#2A8E08",
+                6: "#A349A4",
+            };
 
-            // traverse hierarchy and apply colors as desired
+            // The flat/sharp mark is carried to the drawing code in the alpha of a spare colour slot
+            // (see vite-plugin-tab-note-names.ts): 1 flat, 2 sharp, 3 double flat
+            const marks = [null, new Color(0, 0, 0, 1), new Color(0, 0, 0, 2), new Color(0, 0, 0, 3)];
+
+            // What a scheme gives a note: { hex, alt } (alt = flat/sharp against the major-scale degree),
+            // or null for "leave it uncoloured"
+            const colorFor = (scheme, note, bar, beat) => {
+                if (scheme === "string") {
+                    return this.setting.noteColor === "none" ? null : { hex: stringColors[note.string], alt: 0 };
+                }
+                if (!this.analysis || (scheme !== "key" && scheme !== "chord")) {
+                    return null;
+                }
+                const pc = ((note.realValue % 12) + 12) % 12;
+                const roles = rolesAt(this.analysis, bar.index, beat.playbackStart, pc);
+                if (scheme === "key") {
+                    return roles.key ? { hex: DEGREE_COLORS[roles.key - 1], alt: roles.keyAlteration } : { hex: OUTSIDE_COLOR, alt: 0 };
+                }
+                // Chord role. With no chord to judge against (a rest in every part) leave it alone.
+                if (!roles.hasChord) {
+                    return null;
+                }
+                return roles.chord ? { hex: DEGREE_COLORS[roles.chord - 1], alt: roles.chordAlteration } : { hex: OUTSIDE_COLOR, alt: 0 };
+            };
+
             for (const track of score.tracks) {
                 for (const staff of track.staves) {
-                    console.log(this.setting.noteColor, staff.stringTuning.tunings.length);
-
                     // Coloring 5string bass line for louis-bass-v
                     if (this.setting.noteColor === "louis-bass-v" && staff.stringTuning.tunings.length === 5) {
-                        stringColors = {
-                            1: alphaTab.model.Color.fromJson("#b1da68"),
-                            2: alphaTab.model.Color.fromJson("#bf3732"),
-                            3: alphaTab.model.Color.fromJson("#fff800"),
-                            4: alphaTab.model.Color.fromJson("#0080ff"),
-                            5: alphaTab.model.Color.fromJson("#e07b39"),
-                        };
+                        stringColors = { 1: "#b1da68", 2: "#bf3732", 3: "#fff800", 4: "#0080ff", 5: "#e07b39" };
                     }
 
                     for (const bar of staff.bars) {
                         for (const voice of bar.voices) {
                             for (const beat of voice.beats) {
-                                if (this.setting.noteColor !== "none") {
-                                    for (const note of beat.notes) {
-                                        note.style = new alphaTab.model.NoteStyle();
-                                        note.style.colors.set(alphaTab.model.NoteSubElement.GuitarTabFretNumber, stringColors[note.string]);
+                                for (const note of beat.notes) {
+                                    note.style = new alphaTab.model.NoteStyle();
+                                    const onTab = colorFor(this.colorTab, note, bar, beat);
+                                    if (onTab) {
+                                        note.style.colors.set(alphaTab.model.NoteSubElement.GuitarTabFretNumber, color(onTab.hex));
+                                        if (onTab.alt) {
+                                            note.style.colors.set(alphaTab.model.NoteSubElement.NumberedAccidentals, marks[onTab.alt]);
+                                        }
+                                    }
+                                    // The note-name staff reads its own slots (see vite-plugin-tab-note-names.ts)
+                                    const onNames = colorFor(this.colorNotes, note, bar, beat);
+                                    if (onNames) {
+                                        note.style.colors.set(alphaTab.model.NoteSubElement.NumberedNumber, color(onNames.hex));
+                                        if (onNames.alt) {
+                                            note.style.colors.set(alphaTab.model.NoteSubElement.NumberedEffects, marks[onNames.alt]);
+                                        }
                                     }
                                 }
                             }
@@ -1278,6 +1353,103 @@ export default defineComponent({
                     }
                 }
             }
+        },
+
+        // Re-colour the score on screen after the analysis or the colour schemes change
+        refreshColors() {
+            const score = this.api?.score;
+            if (!score) {
+                return;
+            }
+            this.applyColors(score);
+            this.applyChordOverlay(score);
+            this.api.renderTracks([score.tracks[this.selectedTrack]]);
+        },
+
+        /**
+         * Chord names above the tab staff, drawn by alphaTab itself: each chord change becomes an
+         * alphaTab chord (just the name, no fretboard diagram) on the beat where it starts.
+         * Ours are told apart from any chords stored in the file by their "tt:" id.
+         */
+        applyChordOverlay(score) {
+            const prefix = "tt:";
+            for (const track of score.tracks) {
+                for (const staff of track.staves) {
+                    // staff.chords is null until a staff has its first chord
+                    for (const id of [...(staff.chords?.keys() ?? [])]) {
+                        if (id.startsWith(prefix)) {
+                            staff.chords.delete(id);
+                        }
+                    }
+                    for (const bar of staff.bars) {
+                        for (const voice of bar.voices) {
+                            for (const beat of voice.beats) {
+                                if (beat.chordId?.startsWith(prefix)) {
+                                    beat.chordId = null;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!this.chordsOnTab || !this.analysis) {
+                return;
+            }
+
+            for (const track of score.tracks) {
+                for (const staff of track.staves) {
+                    if (staff.isPercussion) {
+                        continue;
+                    }
+                    for (const bar of staff.bars) {
+                        const info = this.analysis.bars[bar.index];
+                        const beats = bar.voices[0]?.beats;
+                        if (!info || !beats?.length) {
+                            continue;
+                        }
+                        // Only chords that start in this bar; one carried over from the bar before has its label already
+                        for (const seg of barSegments(this.analysis, info, true)) {
+                            if (seg.continued || !seg.region.chord) {
+                                continue;
+                            }
+                            const offset = (seg.at - 1) * info.ticksPerBeat;
+                            const beat = beats.find((b) => b.playbackStart >= offset - 10);
+                            if (!beat || beat.chordId) {
+                                continue; // no beat there, or the file already names a chord on it
+                            }
+                            const chord = new alphaTab.model.Chord();
+                            chord.name = this.chordNumeralsOnTab && seg.region.roman ? `${seg.region.name} (${seg.region.roman})` : seg.region.name;
+                            chord.showDiagram = false;
+                            const id = `${prefix}${bar.index}:${seg.at}`;
+                            staff.addChord(id, chord);
+                            beat.chordId = id;
+                        }
+                    }
+                }
+            }
+        },
+
+        setChordNumeralsOnTab(value) {
+            this.chordNumeralsOnTab = value;
+            this.setConfig("chordNumeralsOnTab", value);
+            this.refreshColors();
+        },
+
+        toggleChordsOnTab() {
+            this.chordsOnTab = !this.chordsOnTab;
+            this.setConfig("chordsOnTab", this.chordsOnTab);
+            this.refreshColors();
+        },
+
+        setColorModes({ tab, notes }) {
+            this.colorTab = tab;
+            this.colorNotes = notes;
+            try {
+                localStorage.setItem("noteColorModes", JSON.stringify({ tab, notes }));
+            } catch (e) {
+                // not remembered, still applied
+            }
+            this.refreshColors();
         },
 
         /**
@@ -1789,15 +1961,61 @@ export default defineComponent({
         },
 
         getStaveProfile() {
+            let profile;
             if (this.setting.scoreStyle === "tab" || this.setting.scoreStyle === "horizontal-tab") {
-                return StaveProfile.Tab;
+                profile = StaveProfile.Tab;
             } else if (this.setting.scoreStyle === "score") {
-                return StaveProfile.Score;
+                profile = StaveProfile.Score;
             } else if (this.setting.scoreStyle === "score-tab") {
-                return StaveProfile.ScoreTab;
+                profile = StaveProfile.ScoreTab;
             } else {
-                return StaveProfile.Default;
+                profile = StaveProfile.Default;
             }
+
+            // The note-name staff mirrors a tab staff, so it needs one (not score-only, not drums)
+            if (this.noteNames && profile !== StaveProfile.Score && !this.isDrum()) {
+                return profile + NOTE_NAMES_PROFILE_OFFSET;
+            }
+            return profile;
+        },
+
+        // Key and chords for the whole song, from every pitched part (not just the one on screen)
+        runAnalysis(score = this.api?.score) {
+            if (!score) {
+                return;
+            }
+            try {
+                // markRaw: it is large, read-only and replaced wholesale, so Vue need not proxy it
+                this.analysis = markRaw(analyzeScore(score, { crossCheckKey: this.crossCheckKey }));
+            } catch (e) {
+                console.error("[analysis] failed:", e);
+                this.analysis = null;
+            }
+        },
+
+        setCrossCheckKey(value) {
+            this.crossCheckKey = value;
+            this.setConfig("crossCheckKey", value);
+            this.runAnalysis();
+            this.refreshColors();
+        },
+
+        // Move playback to a linear tick (the start of a bar or chord)
+        seekToTick(tick) {
+            if (this.api) {
+                this.api.tickPosition = tick;
+            }
+        },
+
+        toggleNoteNames() {
+            this.noteNames = !this.noteNames;
+            this.setConfig("noteNames", this.noteNames);
+            if (!this.api) {
+                return;
+            }
+            this.api.settings.display.staveProfile = this.getStaveProfile();
+            this.api.updateSettings();
+            this.api.render();
         },
 
         async audioSynth() {
@@ -2075,6 +2293,31 @@ export default defineComponent({
                     <div ref="bassTabContainer" v-pre></div>
                 </div>
             </template>
+            <template #key>
+                <KeyWidget
+                    :analysis="analysis"
+                    :position="playPos"
+                    :cross-check="crossCheckKey"
+                    @update:cross-check="setCrossCheckKey"
+                    @seek="seekToTick"
+                />
+            </template>
+            <template #chords>
+                <ChordWidget
+                    :analysis="analysis"
+                    :position="playPos"
+                    :numerals-on-tab="chordNumeralsOnTab"
+                    @update:numerals-on-tab="setChordNumeralsOnTab"
+                    @seek="seekToTick"
+                />
+            </template>
+            <template #legend>
+                <LegendWidget
+                    :modes="{ tab: colorTab, notes: colorNotes }"
+                    :note-names="noteNames"
+                    @update:modes="setColorModes"
+                />
+            </template>
             <template #lyrics>
                 <LyricsPanel
                     :tab-id="String(tabID)"
@@ -2128,6 +2371,14 @@ export default defineComponent({
                 <button class="btn btn-secondary" @click="metronome()" :class='{ active: enableMetronome, disabled: currentAudio !== "synth" }'>
                     <font-awesome-icon :icon='["fas", "check"]' v-if="enableMetronome" />
                     Metronome
+                </button>
+                <button class="btn btn-secondary" @click="toggleChordsOnTab()" :class="{ active: chordsOnTab }" title="Write the chord names above the tab staff">
+                    <font-awesome-icon :icon='["fas", "check"]' v-if="chordsOnTab" />
+                    Chords
+                </button>
+                <button class="btn btn-secondary" @click="toggleNoteNames()" :class="{ active: noteNames }" title="Show note names under the tab">
+                    <font-awesome-icon :icon='["fas", "check"]' v-if="noteNames" />
+                    Note names
                 </button>
 
                 <div class="select-percentage">
