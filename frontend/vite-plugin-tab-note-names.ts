@@ -1,5 +1,5 @@
 import type { Plugin } from "vite";
-import { NOTE_NAMES_PROFILE_OFFSET } from "./src/note-names.ts";
+import { NOTE_NAMES_PROFILE_OFFSET, NOTE_NAMES_VARIANTS } from "./src/note-names.ts";
 
 /**
  * Adds an optional "note names" tab staff to alphaTab: a copy of the tab staff
@@ -28,9 +28,19 @@ const NOTE_NAME_HELPERS = `
 const TAB_NOTE_NAMES_SHARP = ["C", "C\\u266f", "D", "D\\u266f", "E", "F", "F\\u266f", "G", "G\\u266f", "A", "A\\u266f", "B"];
 const TAB_NOTE_NAMES_FLAT = ["C", "D\\u266d", "D", "E\\u266d", "E", "F", "G\\u266d", "G", "A\\u266d", "A", "B\\u266d", "B"];
 
+// How the names are shifted and spelled, read from the stave profile id (see src/note-names.ts). Set before each note is laid out.
+let noteNameStyle = { custom: false, shift: 0, flats: false };
+
+function noteNameStyleFor(profileId) {
+	const code = Math.floor(profileId / ${NOTE_NAMES_PROFILE_OFFSET}) - 2;
+	if (code < 0) return { custom: false, shift: 0, flats: false };
+	return { custom: true, shift: (code >> 1) - 12, flats: (code & 1) === 1 };
+}
+
 function tabNoteName(pitch, note) {
-	const names = note.beat.voice.bar.keySignature < 0 ? TAB_NOTE_NAMES_FLAT : TAB_NOTE_NAMES_SHARP;
-	return names[((Math.round(pitch) % 12) + 12) % 12];
+	const flats = noteNameStyle.custom ? noteNameStyle.flats : note.beat.voice.bar.keySignature < 0;
+	const names = flats ? TAB_NOTE_NAMES_FLAT : TAB_NOTE_NAMES_SHARP;
+	return names[((Math.round(pitch) + noteNameStyle.shift) % 12 + 12) % 12];
 }
 
 /**
@@ -104,7 +114,10 @@ const patches: Patch[] = [
         replace: `\t\tstaveProfiles.set(StaveProfile.TabMixed, new Set([TabBarRenderer.StaffId]));
 		for (const [profile, staves] of [...staveProfiles]) {
 			if (staves.has(TabBarRenderer.StaffId)) {
-				staveProfiles.set(profile + ${NOTE_NAMES_PROFILE_OFFSET}, new Set([...staves, NoteNameTabBarRenderer.StaffId]));
+				// One profile per shift and spelling, all drawing the same staves
+				for (let variant = 0; variant < ${NOTE_NAMES_VARIANTS}; variant++) {
+					staveProfiles.set(profile + ${NOTE_NAMES_PROFILE_OFFSET} * (1 + variant), new Set([...staves, NoteNameTabBarRenderer.StaffId]));
+				}
 			}
 		}
 		return staveProfiles;`,
@@ -116,6 +129,7 @@ const patches: Patch[] = [
         replace: `\tdoLayout() {
 		this._doLayoutFrets();
 		if (this.renderer.showNoteNames && !this.isEmpty) {
+			noteNameStyle = noteNameStyleFor(this.renderer.scoreRenderer.settings.display.staveProfile);
 			this._noteString = tabNoteNameText(this._noteString, this._note);
 			if (this._trillNoteString) this._trillNoteString = tabNoteNameText(this._trillNoteString, this._note);
 			const canvas = this.renderer.scoreRenderer.canvas;

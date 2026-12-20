@@ -24,6 +24,12 @@ export interface KeyScore {
     score: number;
 }
 
+export interface LikelyKey {
+    tonic: number;
+    mode: Mode;
+    p: number;
+}
+
 export interface KeySegment {
     /** First and last bar (0-based, inclusive) */
     startBar: number;
@@ -34,6 +40,8 @@ export interface KeySegment {
     confidence: number;
     /** The next-best key, often the relative major/minor */
     runnerUp: { tonic: number; mode: Mode };
+    /** The two most likely keys with a rough probability each (0..1, best first); the first is this segment's key */
+    likely: LikelyKey[];
     /** This section is the relative major/minor of the one before: same notes, different centre */
     relativeOfPrevious: boolean;
     /** The whole mix was unclear here, so the backing parts were consulted too */
@@ -69,6 +77,17 @@ export const defaultKeyOptions: KeyOptions = {
 
 /** Relative major/minor share all their notes, so telling them apart is shaky: switching costs extra. */
 const RELATIVE_SWITCH_FACTOR = 1.6;
+
+/** Correlation points that make a key e times as likely: a 0.2 lead over the runner-up comes out near 96% */
+const PROBABILITY_SCALE = 0.06;
+
+/** Rough probability of each key from its profile correlation (a softmax over all 24), best first. */
+function likelyKeys(ranked: KeyScore[]): LikelyKey[] {
+    const top = ranked[0].score;
+    const weights = ranked.map((k) => Math.exp((k.score - top) / PROBABILITY_SCALE));
+    const total = weights.reduce((a, b) => a + b, 0);
+    return ranked.slice(0, 2).map((k, i) => ({ tonic: k.tonic, mode: k.mode, p: weights[i] / total }));
+}
 
 function areRelative(a: { tonic: number; mode: Mode }, b: { tonic: number; mode: Mode }): boolean {
     if (a.mode === b.mode) {
@@ -180,6 +199,7 @@ function segmentFor(evidence: Evidence, startBar: number, endBar: number): KeySe
         // A 0.2 lead over the runner-up is a clear call
         confidence: Math.min(1, Math.max(0, (best.score - second.score) / 0.2)),
         runnerUp: { tonic: second.tonic, mode: second.mode },
+        likely: likelyKeys(ranked),
         relativeOfPrevious: false,
         crossChecked,
     };

@@ -33,7 +33,9 @@ import SyncBadge from "../components/SyncBadge.vue";
 import NextLyricWidget from "../components/NextLyricWidget.vue";
 import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
-import { NOTE_NAMES_PROFILE_OFFSET } from "../note-names.ts";
+import { shiftAnalysis, tuningShift } from "../theory/transpose.ts";
+import { keyUsesFlats } from "../theory/pitch.ts";
+import { noteNamesProfile } from "../note-names.ts";
 import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
 const alphaTab = await import("@coderline/alphatab");
@@ -118,6 +120,9 @@ export default defineComponent({
             // the shapes follow the song's tuning or standard tuning
             shapeStrings: 2,
             // What the fretboard's dots say: "degree", "note" or "both"
+            // How keys and chords are named when the guitar is not in standard tuning: "shapes" (as a guitarist plays them,
+            // as if in standard tuning) or "concert" (as they sound). Always starts as shapes.
+            keyView: "shapes",
             // Whether the fretboard shows the CAGED shapes
             fretCaged: localStorage.getItem("fretCaged") !== "off",
             fretLabels: ["degree", "note", "both"].includes(localStorage.getItem("fretLabels")) ? localStorage.getItem("fretLabels") : "degree",
@@ -178,17 +183,47 @@ export default defineComponent({
             // The score and the track arrive after the page is built: depend on them so this is worked out again then
             void this.selectedTrack;
             void this.analysis;
-            const tuning = this.api?.score?.tracks[this.selectedTrack]?.staves[0]?.tuning;
             // alphaTab lists the strings highest first; chord charts read lowest first
-            return tuning && tuning.length === 6 ? [...tuning].reverse() : null;
+            const tuning = this.soundingStrings(this.api?.score?.tracks[this.selectedTrack]?.staves[0]);
+            return tuning && tuning.length === 6 ? tuning : null;
         },
 
-        // Open strings of the track on screen as MIDI notes, lowest first, for any number of strings; null with no strings
+        // Open strings of the track on screen as MIDI notes, lowest first, for any number of strings; null with no strings.
+        // These are the sounding pitches (tuned-down strings are low); see viewTuning for what the widgets get.
         trackTuning() {
             void this.selectedTrack;
             void this.analysis;
-            const tuning = this.api?.score?.tracks[this.selectedTrack]?.staves[0]?.tuning;
-            return tuning?.length ? [...tuning].reverse() : null;
+            return this.soundingStrings(this.api?.score?.tracks[this.selectedTrack]?.staves[0]);
+        },
+
+        // Semitones from the sound to the shapes: how far the guitar is tuned down, less any capo. Taken from the track
+        // on screen, or from the first six-string track when that one has no strings (a piano, say). 0 in standard tuning.
+        tuningShiftValue() {
+            void this.selectedTrack;
+            void this.analysis;
+            const tracks = this.api?.score?.tracks ?? [];
+            const stringed = (track) => !track.staves[0]?.isPercussion && track.staves[0]?.tuning?.length;
+            const track = stringed(tracks[this.selectedTrack] ?? {}) ? tracks[this.selectedTrack] : tracks.find((t) => t.staves[0]?.tuning?.length === 6);
+            const staff = track?.staves[0];
+            return tuningShift(this.soundingStrings(staff), staff?.capo || 0);
+        },
+
+        // The shift in force for the names on screen
+        viewShift() {
+            return this.keyView === "shapes" ? this.tuningShiftValue : 0;
+        },
+
+        // The analysis with keys and chords named in the chosen view. Colours always use the sounding analysis.
+        viewAnalysis() {
+            return this.analysis ? markRaw(shiftAnalysis(this.analysis, this.viewShift)) : null;
+        },
+
+        // Open strings as the widgets should see them: in the shapes view a tuned-down guitar looks like standard tuning
+        viewTuning() {
+            return this.trackTuning ? this.trackTuning.map((pitch) => pitch + this.viewShift) : null;
+        },
+        viewSongTuning() {
+            return this.songTuning ? this.songTuning.map((pitch) => pitch + this.viewShift) : null;
         },
 
         // The fretted notes of the track on screen that are sounding at the playback position
@@ -1497,7 +1532,7 @@ export default defineComponent({
                     }
                 }
             }
-            if (!this.chordsOnTab || !this.analysis) {
+            if (!this.chordsOnTab || !this.viewAnalysis) {
                 return;
             }
 
@@ -1507,13 +1542,13 @@ export default defineComponent({
                         continue;
                     }
                     for (const bar of staff.bars) {
-                        const info = this.analysis.bars[bar.index];
+                        const info = this.viewAnalysis.bars[bar.index];
                         const beats = bar.voices[0]?.beats;
                         if (!info || !beats?.length) {
                             continue;
                         }
                         // Only chords that start in this bar; one carried over from the bar before has its label already
-                        for (const seg of barSegments(this.analysis, info, true)) {
+                        for (const seg of barSegments(this.viewAnalysis, info, true)) {
                             if (seg.continued || !seg.region.chord) {
                                 continue;
                             }
@@ -2135,7 +2170,8 @@ export default defineComponent({
 
             // The note-name staff mirrors a tab staff, so it needs one (not score-only, not drums)
             if (this.noteNames && profile !== StaveProfile.Score && !this.isDrum()) {
-                return profile + NOTE_NAMES_PROFILE_OFFSET;
+                const key = this.viewAnalysis?.key.overall;
+                return noteNamesProfile(profile, this.viewShift, key ? keyUsesFlats(key.tonic, key.mode) : false);
             }
             return profile;
         },
@@ -2148,6 +2184,8 @@ export default defineComponent({
             try {
                 // markRaw: it is large, read-only and replaced wholesale, so Vue need not proxy it
                 this.analysis = markRaw(analyzeScore(score, { crossCheckKey: this.crossCheckKey }));
+                // The note-name staff is spelled from the key, which is only known now
+                this.$nextTick(() => this.updateNoteNameProfile());
             } catch (e) {
                 console.error("[analysis] failed:", e);
                 this.analysis = null;
@@ -2187,6 +2225,37 @@ export default defineComponent({
         setShapeTuning(value) {
             this.shapeTuning = value;
             this.setConfig("shapeTuning", value);
+        },
+
+        // Open strings of a staff as the pitches they sound, lowest first. This is the tuning the file declares (a tab of a
+        // guitar tuned down already says so, and its fret numbers are for that guitar) less any transposition the file
+        // sets, which is what alphaTab does to every note too. So the notes the analysis hears and these strings agree,
+        // and the shift is only ever the gap to standard tuning, never counted twice.
+        soundingStrings(staff) {
+            if (!staff?.tuning?.length) {
+                return null;
+            }
+            return [...staff.tuning].reverse().map((pitch) => pitch - (staff.transpositionPitch || 0));
+        },
+
+        // Switch between naming keys and chords as played (shapes) and as heard (concert pitch)
+        setKeyView(view) {
+            this.keyView = view;
+            this.refreshColors();
+            this.updateNoteNameProfile();
+        },
+
+        // The note-name staff is part of the stave profile, so a changed shift or spelling needs a re-render
+        updateNoteNameProfile() {
+            if (!this.api || !this.noteNames) {
+                return;
+            }
+            const profile = this.getStaveProfile();
+            if (profile !== this.api.settings.display.staveProfile) {
+                this.api.settings.display.staveProfile = profile;
+                this.api.updateSettings();
+                this.api.render();
+            }
         },
 
         setCrossCheckKey(value) {
@@ -2505,6 +2574,9 @@ export default defineComponent({
             :can-reset="hasSavedLayout"
             :chords-on-tab="chordsOnTab"
             :note-names="noteNames"
+            :tuning-shift="tuningShiftValue"
+            :key-view="keyView"
+            @update:key-view="setKeyView"
             @toggle-chords-on-tab="toggleChordsOnTab()"
             @toggle-note-names="toggleNoteNames()"
             @update:mode="setLayoutMode"
@@ -2533,7 +2605,9 @@ export default defineComponent({
             </template>
             <template #key>
                 <KeyWidget
-                    :analysis="analysis"
+                    :analysis="viewAnalysis"
+                    :shift="tuningShiftValue"
+                    :view="keyView"
                     :position="playPos"
                     :cross-check="crossCheckKey"
                     @update:cross-check="setCrossCheckKey"
@@ -2542,7 +2616,7 @@ export default defineComponent({
             </template>
             <template #chords>
                 <ChordWidget
-                    :analysis="analysis"
+                    :analysis="viewAnalysis"
                     :position="playPos"
                     :numerals-on-tab="chordNumeralsOnTab"
                     @update:numerals-on-tab="setChordNumeralsOnTab"
@@ -2554,9 +2628,9 @@ export default defineComponent({
             </template>
             <template #fretboard>
                 <FretboardWidget
-                    :analysis="analysis"
+                    :analysis="viewAnalysis"
                     :position="playPos"
-                    :tuning="trackTuning"
+                    :tuning="viewTuning"
                     :playing="playingFrets"
                     :labels="fretLabels"
                     :caged="fretCaged"
@@ -2566,9 +2640,9 @@ export default defineComponent({
             </template>
             <template #shapes>
                 <ChordShapeWidget
-                    :analysis="analysis"
+                    :analysis="viewAnalysis"
                     :position="playPos"
-                    :song-tuning="songTuning"
+                    :song-tuning="viewSongTuning"
                     :song-tuning-name="tab.tuning || ''"
                     :tuning-mode="shapeTuning"
                     :string-set="shapeStrings"

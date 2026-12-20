@@ -42,6 +42,17 @@ Deno.test("key: finds a plain major and a plain minor key", () => {
     assertEquals([minor.overall!.tonic, minor.overall!.mode], [A, "minor"]);
 });
 
+Deno.test("key: gives the two likeliest keys with chances; a clear key is far ahead, a flat one is not", () => {
+    const clear = analyzeKeys(Array.from({ length: 12 }, () => hist([A, A, A, B, C, C, D, E, E, E, F, G]))).overall!;
+    assertEquals(clear.likely.length, 2);
+    assertEquals([clear.likely[0].tonic, clear.likely[0].mode], [clear.tonic, clear.mode]);
+    assert(clear.likely[0].p > 0.85 && clear.likely[0].p + clear.likely[1].p <= 1);
+
+    // Every note equally: nothing says which key it is
+    const flat = analyzeKeys(Array.from({ length: 12 }, () => hist([C, Db, D, Eb, E, F, Gb, G, Ab, A, Bb, B]))).overall;
+    assert(flat === null || flat.likely[0].p < 0.3);
+});
+
 Deno.test("key: silence gives no key", () => {
     const result = analyzeKeys(Array.from({ length: 8 }, () => hist([])));
     assertEquals(result.overall, null);

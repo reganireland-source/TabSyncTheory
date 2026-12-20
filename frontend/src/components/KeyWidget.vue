@@ -10,6 +10,10 @@ const props = defineProps({
     position: { type: Object, default: () => ({ bar: 0, tick: 0 }) },
     // Setting: check an unclear key against the bass, keys and rhythm parts
     crossCheck: { type: Boolean, default: true },
+    // Semitones from the sound to the guitar shapes (a guitar tuned down a semitone: 1), and which of the two the
+    // names on screen are: "shapes" or "concert"
+    shift: { type: Number, default: 0 },
+    view: { type: String, default: "shapes" },
 });
 const emit = defineEmits(["seek", "update:crossCheck"]);
 
@@ -27,6 +31,26 @@ const relative = computed(() => {
     }
     return k.mode === "major" ? { tonic: mod12(k.tonic + 9), mode: "minor" } : { tonic: mod12(k.tonic + 3), mode: "major" };
 });
+
+// The same key named the other way: what it sounds like if the names are the shapes, and the reverse
+const otherName = computed(() => {
+    const k = current.value;
+    if (!k || props.shift === 0) {
+        return "";
+    }
+    return keyName(mod12(k.tonic + (props.view === "shapes" ? -props.shift : props.shift)), k.mode);
+});
+
+const tuningNote = computed(() => {
+    const n = Math.abs(props.shift);
+    const unit = n === 1 ? "semitone" : "semitones";
+    return props.shift > 0 ? `guitar tuned down ${n} ${unit}` : `shapes sound ${n} ${unit} higher (capo or tuned up)`;
+});
+
+// Below this, the best key is not a safe call and the runner-up is shown beside it
+const SURE = 0.85;
+const pct = (p) => `${Math.round(p * 100)}%`;
+const unsure = (seg) => !!seg && seg.likely?.length > 1 && seg.likely[0].p < SURE;
 
 function confidenceLabel(c) {
     return c >= 0.6 ? "clear" : c >= 0.3 ? "fairly clear" : "ambiguous";
@@ -64,9 +88,12 @@ function seekTo(seg) {
             <div class="now">
                 <div class="title">
                     <span class="name">{{ keyName(current.tonic, current.mode) }}</span>
+                    <span v-if="shift !== 0" class="view" :title="view === 'shapes' ? 'Named as a guitarist plays it, as if the guitar were in standard tuning' : 'Named as it sounds'">
+                        {{ view === "shapes" ? "as played" : "concert pitch" }}
+                    </span>
                     <span class="confidence" :title="`How clearly this key beats the next best: ${Math.round(current.confidence * 100)}%`">
-                        <span class="bar"><span class="fill" :style="{ width: Math.round(current.confidence * 100) + '%' }"></span></span>
-                        {{ confidenceLabel(current.confidence) }}
+                        <span class="bar"><span class="fill" :style="{ width: pct(unsure(current) ? current.likely[0].p : current.confidence) }"></span></span>
+                        {{ unsure(current) ? "not certain" : confidenceLabel(current.confidence) }}
                     </span>
                 </div>
 
@@ -77,9 +104,22 @@ function seekTo(seg) {
                     </span>
                 </div>
 
+                <div v-if="shift !== 0" class="tuning" :title="tuningNote">
+                    <strong>{{ view === "shapes" ? "Concert pitch" : "As played" }}:</strong> {{ otherName }}
+                    <span class="why">({{ tuningNote }})</span>
+                </div>
+
+                <!-- Not a definite call: the two likeliest readings, with a rough chance for each -->
+                <div v-if="unsure(current)" class="likely" title="Rough chances, from how well the notes (and, where it helps, the chords) fit each key. Music is not always one key.">
+                    <div v-for="(k, i) in current.likely" :key="i" class="option" :class="{ first: i === 0 }">
+                        <span class="k">{{ keyName(k.tonic, k.mode) }}</span>
+                        <span class="meter"><span class="fill" :style="{ width: pct(k.p) }"></span></span>
+                        <span class="p">{{ pct(k.p) }}</span>
+                    </div>
+                </div>
+
                 <div class="facts">
                     <span v-if="relative">Same notes as {{ keyName(relative.tonic, relative.mode) }}</span>
-                    <span v-if="current.confidence < 0.3">· could also be {{ keyName(current.runnerUp.tonic, current.runnerUp.mode) }}</span>
                     <span
                         v-if="current.crossChecked"
                         title="The whole mix left this stretch unclear, so the bass, keys, strings and rhythm parts were consulted too"
@@ -90,7 +130,10 @@ function seekTo(seg) {
             <!-- Right: where the key changes, and the settings -->
             <div class="song">
                 <div class="head">{{ key.modulates ? "Key changes" : "Whole song" }}</div>
-                <div v-if="!key.modulates" class="note">{{ keyName(key.overall.tonic, key.overall.mode) }} throughout, no key change found.</div>
+                <div v-if="!key.modulates" class="note">
+                    {{ keyName(key.overall.tonic, key.overall.mode) }} throughout, no key change found.
+                    <template v-if="unsure(key.overall)">Or {{ keyName(key.overall.likely[1].tonic, key.overall.likely[1].mode) }} ({{ pct(key.overall.likely[1].p) }}).</template>
+                </div>
                 <button
                     v-for="(seg, i) in key.segments"
                     :key="i"
@@ -100,6 +143,7 @@ function seekTo(seg) {
                 >
                     <span class="where">{{ sectionLabel(seg) }}</span>
                     <span class="which">{{ keyName(seg.tonic, seg.mode) }}</span>
+                    <span v-if="unsure(seg)" class="or" title="The next most likely reading of this section">or {{ keyName(seg.likely[1].tonic, seg.likely[1].mode) }} {{ pct(seg.likely[1].p) }}</span>
                     <span v-if="seg.relativeOfPrevious" class="tag" title="Same notes as the section before, a different home note">relative</span>
                 </button>
 
@@ -156,6 +200,25 @@ function seekTo(seg) {
     }
 }
 
+.view {
+    padding: 0 7px;
+    border: 1px solid rgba(128, 128, 128, 0.45);
+    border-radius: 999px;
+    font-size: 0.68rem;
+    letter-spacing: 0.03em;
+    opacity: 0.8;
+}
+
+.tuning {
+    margin-top: 5px;
+    font-size: 0.8rem;
+
+    .why {
+        opacity: 0.6;
+        font-size: 0.72rem;
+    }
+}
+
 .confidence {
     display: inline-flex;
     align-items: center;
@@ -207,6 +270,45 @@ function seekTo(seg) {
     }
 }
 
+.likely {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 6px;
+
+    .option {
+        display: grid;
+        grid-template-columns: 7.5em 70px 3em;
+        align-items: center;
+        gap: 8px;
+        font-size: 0.8rem;
+        opacity: 0.7;
+
+        &.first {
+            opacity: 1;
+            font-weight: 600;
+        }
+    }
+
+    .meter {
+        height: 5px;
+        border-radius: 3px;
+        background: rgba(128, 128, 128, 0.3);
+        overflow: hidden;
+    }
+
+    .fill {
+        display: block;
+        height: 100%;
+        background: rgb(80, 160, 255);
+    }
+
+    .p {
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+    }
+}
+
 .facts {
     margin-top: 5px;
     font-size: 0.75rem;
@@ -245,6 +347,11 @@ function seekTo(seg) {
 
     .which {
         font-weight: 600;
+    }
+
+    .or {
+        font-size: 0.7rem;
+        opacity: 0.6;
     }
 
     .tag {

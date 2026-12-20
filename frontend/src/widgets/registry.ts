@@ -27,7 +27,7 @@ export const widgetDefs: WidgetDef[] = [
     { id: "key", title: "Key", removable: true, minW: 3, minH: 4, w: 6, h: 5 },
     { id: "legend", title: "Colors", removable: true, minW: 3, minH: 4, w: 6, h: 5 },
     { id: "nextLyric", title: "Next Lyric", removable: true, minW: 4, minH: 3, w: 12, h: 5 },
-    { id: "shapes", title: "Chord Shapes", removable: true, minW: 6, minH: 6, w: 12, h: 9 },
+    { id: "shapes", title: "Chord Shapes", removable: true, minW: 6, minH: 6, w: 12, h: 11 },
     { id: "fretboard", title: "Fretboard", removable: true, minW: 6, minH: 4, w: 12, h: 9 },
     { id: "tab", title: "Tab", removable: false, minW: 4, minH: 8, w: 8, h: 0 },
     { id: "lyrics", title: "Lyrics", removable: true, minW: 2, minH: 6, w: 4, h: 0 },
@@ -65,7 +65,7 @@ const standardRows: Row[] = [
         items: [{ id: "nextLyric", w: 12 }],
     },
     {
-        height: 9,
+        height: 11,
         items: [{ id: "shapes", w: 12 }],
     },
     {

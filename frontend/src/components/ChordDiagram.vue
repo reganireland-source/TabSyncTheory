@@ -17,6 +17,8 @@ const props = defineProps({
     // Shell voicings: per string { color, label } for the dot, null for strings not in the voicing
     notes: { type: Array, default: null },
     title: { type: String, default: "" },
+    // How big the chart is drawn, in screen pixels per drawing unit
+    scale: { type: Number, default: 1.35 },
 });
 
 const STRINGS = 6;
@@ -27,8 +29,6 @@ const TOP = 25;
 const ROW = 14;
 const width = LEFT + GAP * (STRINGS - 1) + 9;
 const height = TOP + ROW * FRETS + 6;
-// How big a chart is drawn, in screen pixels per drawing unit
-const SCALE = 1.35;
 
 const x = (string) => LEFT + string * GAP;
 const rowY = (fret) => TOP + (fret - props.base + 0.5) * ROW;
@@ -65,7 +65,7 @@ const barreRect = computed(() => {
 </script>
 
 <template>
-    <svg class="diagram" :viewBox="`0 0 ${width} ${height}`" :width="width * SCALE" :height="height * SCALE" role="img" :aria-label="title">
+    <svg class="diagram" :viewBox="`0 0 ${width} ${height}`" :width="width * scale" :height="height * scale" role="img" :aria-label="title">
         <!-- Nut (thick) at the top when the chart starts on fret 1, otherwise just a top line and the fret number -->
         <line :x1="x(0)" :x2="x(STRINGS - 1)" :y1="TOP" :y2="TOP" stroke="currentColor" :stroke-width="base === 1 ? 2.6 : 0.8" />
         <!-- Where on the neck this is: big and bold, because for a shell voicing it is the whole point -->

@@ -50,7 +50,12 @@ The goal is to bring theory into the practice loop, so that learning a song teac
   beneath. Generic voicings for the chord, since the tab already shows how the song plays it.
 - **Fretboard.** The whole 24-fret neck in the song's key, every note a dot coloured by scale degree (the same colours as everywhere else), showing the **degree**, the
   **note name**, or **both**. A faint overlay marks the five **CAGED** shapes of the key (see below). The notes the selected track is playing right now are enlarged and lit while the rest dim, so you see the shape of what you are
-  hearing against the scale. It uses the track's own tuning.
+  hearing against the scale. It uses the track's own tuning. The size is adjustable: **−/+** or the slider zoom in (up to 4×, keeping the neck's proportions) and the widget scrolls
+  and follows the notes being played; **Fit** shows the whole neck, **Fill width** makes it as wide as the widget.
+- **Concert pitch or shapes.** For a guitar tuned down (Eb, D standard...), keys and chords can be named two ways: **Shapes**, as a guitarist plays them as if the guitar
+  were in standard tuning (G minor), or **Concert**, as they actually sound (F♯ minor). A switch on the top bar chooses, it always starts on Shapes, and the Key widget shows
+  the other name beside it. It applies everywhere: Chords, Key, Fretboard, Chord Shapes, the chord names above the tab and the note-name staff. Only the gap between the
+  tab's own declared tuning and standard (less any capo) is applied, once; songs in standard, open or drop tunings are not shifted.
 - **Sync accuracy.** The audio sync engine (TabSync's, unchanged) already measures how well the tab's notes line up with the recording. That score is now saved with the
   sync and shown as a small *Sync good / fair / low* badge beside the Audio button, in the audio list and on the audio settings page. A sync set by hand shows no badge,
   because there is no measurement to report.

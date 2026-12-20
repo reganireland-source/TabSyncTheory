@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { segmentAtBar } from "../theory/key.ts";
 import { keyName, keyUsesFlats, mod12, pcName, spellScale } from "../theory/pitch.ts";
 import { DEGREE_COLORS, keyDegree, OUTSIDE_COLOR } from "../theory/roles.ts";
@@ -48,6 +48,62 @@ const FRET_W = 50;
 const ROW_H = 34;
 const TOP = 26; // room above the strings for the CAGED labels
 const WIDTH = NUT + FRETS * FRET_W + 14;
+
+// Zoom: 1 fits the whole neck in the widget; more makes it bigger (the size keeps its proportions) and the widget scrolls
+const ZOOM_MIN = 1;
+const ZOOM_MAX = 4;
+const ZOOM_KEY = "fretboard-zoom";
+function savedZoom() {
+    try {
+        const z = Number(localStorage.getItem(ZOOM_KEY));
+        return z >= ZOOM_MIN && z <= ZOOM_MAX ? z : 1;
+    } catch {
+        return 1;
+    }
+}
+const zoom = ref(savedZoom());
+const scroller = ref(null);
+const room = ref({ w: 0, h: 0 }); // the space the widget gives the neck
+let observer = null;
+onMounted(() => {
+    observer = new ResizeObserver(() => {
+        if (scroller.value) {
+            room.value = { w: scroller.value.clientWidth, h: scroller.value.clientHeight };
+        }
+    });
+    observer.observe(scroller.value);
+});
+onBeforeUnmount(() => observer?.disconnect());
+
+// Drawn size in pixels: the scale that fits the neck in the space, times the zoom
+const fitScale = computed(() => (room.value.w ? Math.min(room.value.w / WIDTH, room.value.h / height.value) : 0));
+const drawn = computed(() => ({ w: WIDTH * fitScale.value * zoom.value, h: height.value * fitScale.value * zoom.value }));
+// The zoom that makes the neck as wide as the widget (taller than it, so it scrolls up and down)
+const fillZoom = computed(() => (fitScale.value ? Math.min(ZOOM_MAX, room.value.w / WIDTH / fitScale.value) : 1));
+
+function setZoom(value) {
+    zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100));
+    try {
+        localStorage.setItem(ZOOM_KEY, String(zoom.value));
+    } catch { /* remembering the zoom is a nicety */ }
+}
+
+// Zoomed in, keep the notes being played in view
+watch(() => props.playing, (notes) => {
+    const el = scroller.value;
+    if (!el || !notes.length || drawn.value.w <= el.clientWidth) {
+        return;
+    }
+    const frets = notes.filter((n) => n.fret > 0).map((n) => n.fret);
+    if (!frets.length) {
+        return;
+    }
+    const x = fretX((Math.min(...frets) + Math.max(...frets)) / 2) * fitScale.value * zoom.value;
+    const margin = el.clientWidth * 0.25;
+    if (x < el.scrollLeft + margin || x > el.scrollLeft + el.clientWidth - margin) {
+        el.scrollTo({ left: x - el.clientWidth / 2, behavior: "smooth" });
+    }
+});
 
 const open = computed(() => (props.tuning?.length ? props.tuning : STANDARD));
 const rows = computed(() => open.value.length);
@@ -144,6 +200,13 @@ const modes = [
             >
                 CAGED
             </button>
+            <div class="zoom" role="group" aria-label="Size">
+                <button title="Smaller" :disabled="zoom <= ZOOM_MIN" @click="setZoom(zoom - 0.25)">−</button>
+                <input type="range" :min="ZOOM_MIN" :max="ZOOM_MAX" step="0.05" :value="zoom" aria-label="Zoom" @input="setZoom(Number($event.target.value))" />
+                <button title="Bigger" :disabled="zoom >= ZOOM_MAX" @click="setZoom(zoom + 0.25)">+</button>
+                <button title="Fit the whole neck in the widget" :class="{ on: zoom === 1 }" @click="setZoom(1)">Fit</button>
+                <button title="As wide as the widget, scrolling up and down if needed" @click="setZoom(fillZoom)">Fill width</button>
+            </div>
             <div class="modes" role="group" aria-label="What the dots say">
                 <button
                     v-for="m in modes"
@@ -158,7 +221,8 @@ const modes = [
             </div>
         </div>
 
-        <svg :viewBox="`0 0 ${WIDTH} ${height}`" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Guitar fretboard">
+        <div ref="scroller" class="scroller">
+        <svg :viewBox="`0 0 ${WIDTH} ${height}`" :style="{ width: drawn.w + 'px', height: drawn.h + 'px' }" role="img" aria-label="Guitar fretboard">
             <!-- wood, nut and frets -->
             <rect :x="NUT" :y="TOP" :width="FRETS * FRET_W" :height="rows * ROW_H" class="wood" rx="3" />
             <rect :x="NUT - 5" :y="TOP" width="6" :height="rows * ROW_H" class="nut" />
@@ -198,6 +262,7 @@ const modes = [
                 <text v-else y="0.5" class="deg" :class="{ nm: labels === 'note' || !d.degree }">{{ labels === "note" || !d.degree ? d.name : d.degree }}</text>
             </g>
         </svg>
+        </div>
     </div>
 </template>
 
@@ -212,8 +277,9 @@ const modes = [
 .bar {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 14px;
+    gap: 4px 14px;
     margin-bottom: 2px;
 
     .where {
@@ -279,10 +345,48 @@ const modes = [
     }
 }
 
-svg {
+// The neck sits in the middle when it is smaller than the space, and scrolls when it is bigger
+.scroller {
     flex: 1;
     min-height: 0;
-    width: 100%;
+    display: flex;
+    overflow: auto;
+
+    svg {
+        flex: none;
+        margin: auto;
+    }
+}
+
+.zoom {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+
+    input {
+        width: 80px;
+    }
+
+    button {
+        padding: 0 8px;
+        border: 1px solid rgba(128, 128, 128, 0.35);
+        border-radius: 999px;
+        background: none;
+        color: inherit;
+        font-size: 0.72rem;
+        opacity: 0.75;
+        cursor: pointer;
+
+        &:hover:not(:disabled),
+        &.on {
+            opacity: 1;
+        }
+
+        &:disabled {
+            opacity: 0.3;
+            cursor: default;
+        }
+    }
 }
 
 .wood {

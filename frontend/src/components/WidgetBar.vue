@@ -12,8 +12,12 @@ defineProps({
     // The two tab display options, also switchable inside the Tab widget; both places share one state
     chordsOnTab: { type: Boolean, default: false },
     noteNames: { type: Boolean, default: false },
+    // Semitones between how the guitar sounds and its shapes (0 in standard tuning, when there is nothing to choose)
+    tuningShift: { type: Number, default: 0 },
+    // How keys and chords are named: "shapes" (as played) or "concert" (as heard)
+    keyView: { type: String, default: "shapes" },
 });
-const emit = defineEmits(["toggle", "reset", "update:mode", "toggleChordsOnTab", "toggleNoteNames"]);
+const emit = defineEmits(["toggle", "reset", "update:mode", "update:keyView", "toggleChordsOnTab", "toggleNoteNames"]);
 </script>
 
 <template>
@@ -67,6 +71,32 @@ const emit = defineEmits(["toggle", "reset", "update:mode", "toggleChordsOnTab",
                 <span class="cap">Note names</span>
             </button>
         </div>
+
+        <!-- Only for a guitar that is not in standard tuning: name keys and chords as played, or as they sound -->
+        <template v-if="tuningShift !== 0">
+            <span class="divider" aria-hidden="true"></span>
+            <div class="naming" role="group" aria-label="How keys and chords are named">
+                <span class="naming-label">Names</span>
+                <div class="seg">
+                    <button
+                        :class="{ on: keyView === 'shapes' }"
+                        :aria-pressed="keyView === 'shapes'"
+                        title="As a guitarist plays them: keys and chords named as if the guitar were in standard tuning"
+                        @click="emit('update:keyView', 'shapes')"
+                    >
+                        Shapes
+                    </button>
+                    <button
+                        :class="{ on: keyView === 'concert' }"
+                        :aria-pressed="keyView === 'concert'"
+                        title="As they sound: the actual key you hear (concert pitch)"
+                        @click="emit('update:keyView', 'concert')"
+                    >
+                        Concert
+                    </button>
+                </div>
+            </div>
+        </template>
 
         <button v-if="canReset" class="reset" title="Put this layout back where it started" @click="emit('reset')">Reset layout</button>
     </nav>
@@ -195,6 +225,48 @@ $accent: rgb(80, 160, 255);
 
     &.mode.on {
         background: rgba(80, 160, 255, 0.16);
+    }
+}
+
+.naming {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    padding: 2px 4px 0;
+
+    .naming-label {
+        font-size: 0.66rem;
+        letter-spacing: 0.04em;
+        opacity: 0.6;
+    }
+
+    .seg {
+        display: flex;
+        padding: 2px;
+        border: 1px solid rgba(128, 128, 128, 0.3);
+        border-radius: 999px;
+
+        button {
+            padding: 2px 12px;
+            border: 0;
+            border-radius: 999px;
+            background: none;
+            color: inherit;
+            font-size: 0.75rem;
+            opacity: 0.55;
+            cursor: pointer;
+
+            &.on {
+                background: rgba(80, 160, 255, 0.28);
+                opacity: 1;
+                font-weight: 600;
+            }
+
+            &:hover {
+                opacity: 1;
+            }
+        }
     }
 }
 

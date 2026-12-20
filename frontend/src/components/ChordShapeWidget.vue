@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { barSegments } from "../theory/analyze.ts";
 import { pcName } from "../theory/pitch.ts";
 import { DEGREE_COLORS, OUTSIDE_COLOR } from "../theory/roles.ts";
@@ -22,13 +22,35 @@ const props = defineProps({
 });
 const emit = defineEmits(["seek", "update:stringSet", "update:tuningMode", "update:shellOrder"]);
 
-const CARD_W = 476;
+// The charts grow with the widget's height: a card is a chart and its shells side by side, drawn at `diagramScale`
+// (476 px wide at 1.35). The rest of a card (its title, captions and note colours) takes a fixed height.
+const CARD_CHROME = 100;
+const CHART_HEIGHT = 101; // a chart's height in drawing units
+const MIN_SCALE = 1.2;
+const MAX_SCALE = 2.4;
+const highway = ref(null);
+const highwayHeight = ref(0);
+let observer = null;
+watch(highway, (el) => {
+    observer?.disconnect();
+    if (el) {
+        observer = new ResizeObserver(() => (highwayHeight.value = el.clientHeight));
+        observer.observe(el);
+    }
+});
+onBeforeUnmount(() => observer?.disconnect());
+// In steps of 0.05, so dragging the widget's corner does not redraw every card on every pixel
+const diagramScale = computed(() => {
+    const fit = (highwayHeight.value - CARD_CHROME) / CHART_HEIGHT;
+    return highwayHeight.value ? Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.floor(fit * 20) / 20)) : 1.75;
+});
+const cardWidth = computed(() => Math.round((476 / 1.35) * diagramScale.value));
 const REST_W = 76;
 const GAP = 10;
-const PX_PER_BEAT = CARD_W / 4; // a chord held longer than a bar of four stays proportionally wider
+const pxPerBeat = computed(() => cardWidth.value / 4); // a chord held longer than a bar of four stays proportionally wider
 const NOW_PAD = 16; // where the current position sits, from the left edge
 const BEHIND = 1;
-const AHEAD = 5; // cards drawn ahead; each is at least CARD_W wide, which is more than a wide widget shows
+const AHEAD = 5; // cards drawn ahead; each is at least a card wide, which is more than a wide widget shows
 
 const open = computed(() => (props.tuningMode === "song" && props.songTuning ? props.songTuning : STANDARD_TUNING));
 const songIsStandard = computed(() => !props.songTuning || props.songTuning.every((p, i) => p === STANDARD_TUNING[i]));
@@ -115,7 +137,7 @@ const cards = computed(() => {
         const endTick = i + 1 < starts.length ? starts[i + 1].tick : songEnd;
         const beats = (endTick - s.tick) / bars.value[s.bar].ticksPerBeat;
         const isChord = !!s.seg.region.chord;
-        const width = isChord ? Math.max(CARD_W, beats * PX_PER_BEAT) : REST_W;
+        const width = isChord ? Math.max(cardWidth.value, beats * pxPerBeat.value) : REST_W;
         const card = { key: s.tick, kind: isChord ? "chord" : "rest", seg: s.seg, startTick: s.tick, endTick, startBar: s.bar, endBar: barIndexAt(endTick - 1), beats, x, width };
         x += width + GAP;
         return card;
@@ -248,7 +270,7 @@ function shift(by) {
         <p v-else-if="analysis.chords.length === 0" class="note pad">No chords found.</p>
 
         <template v-else>
-            <div class="highway">
+            <div ref="highway" class="highway">
                 <div class="strip" :class="{ glide }" :style="{ transform: `translateX(${NOW_PAD - scrollX}px)` }">
                     <div
                         v-for="card in visible"
@@ -274,13 +296,14 @@ function shift(by) {
                                         :barre="card.standard.barre"
                                         :base="card.standard.base"
                                         :title="`${card.seg.region.name} chord chart`"
+                                        :scale="diagramScale"
                                     />
                                     <div v-else class="missing">no shape</div>
                                     <figcaption>Chart</figcaption>
                                 </figure>
                                 <span class="divider"></span>
                                 <figure v-for="shell in card.shells" :key="shell.label">
-                                    <ChordDiagram :frets="shell.frets" :notes="shell.notes" :base="shell.base" :title="`${card.seg.region.name} ${shell.label}`" />
+                                    <ChordDiagram :frets="shell.frets" :notes="shell.notes" :base="shell.base" :scale="diagramScale" :title="`${card.seg.region.name} ${shell.label}`" />
                                     <figcaption>{{ shell.label }}</figcaption>
                                     <div class="roles">
                                         <span v-for="(r, i) in shell.roles" :key="i" :style="{ color: r.color }" :title="r.words">{{ r.label }}</span>
@@ -453,7 +476,7 @@ function shift(by) {
 
     figcaption {
         margin-top: -2px;
-        font-size: 0.7rem;
+        font-size: 0.82rem;
         opacity: 0.65;
     }
 
@@ -461,8 +484,8 @@ function shift(by) {
     .roles {
         display: flex;
         justify-content: center;
-        gap: 8px;
-        font-size: 0.92rem;
+        gap: 10px;
+        font-size: 1.1rem;
         font-weight: 700;
 
         span {

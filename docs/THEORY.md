@@ -102,6 +102,20 @@ all in that one file (alphaTab is MPL-2.0; see [CREDITS](../CREDITS.md)).
 - Charts assume standard tuning unless you switch to the song's tuning. The tab's own voicing is deliberately ignored:
   these are generic shapes for the chord.
 
+## Concert pitch and shapes (`transpose.ts`)
+
+A tab's strings already say how the guitar is tuned (an Eb tab lists Eb Bb Gb Db Ab Eb), so the analysis hears the real, sounding pitches: **concert pitch**. For a
+guitar tuned down, a guitarist names things by the **shapes** they finger, as if in standard tuning, and that is what the tab's fret numbers are for. The two differ by a
+fixed number of semitones: how far the strings are below standard, less any capo. It is found only when most strings agree on one shift (so drop D, DADGAD and Open G
+count as no shift) and wraps by octaves. The shapes view moves every key and chord name up by that amount; scale degrees and numerals do not change. Colours always use the
+sounding analysis, so nothing is corrected twice.
+
+## Where the music rests (`recentre.ts`)
+
+Pitch profiles cannot always tell the centre of a stretch of music: F♯ Dorian has exactly the notes of B major. After the first pass, a section's key is replaced by another
+only if that key covers the notes clearly better (3 points of the note weight or more) and the chords rest on its tonic clearly more, or nearly as much when the section opens
+on that chord. The other reading is kept as the runner-up, and the confidence is capped because it is a judgement between modes.
+
 ## The fretboard and CAGED (`FretboardWidget.vue`)
 
 Every fretted position of a note in the key is drawn as a dot coloured by its scale degree. The notes sounding at the playback position are read straight from the

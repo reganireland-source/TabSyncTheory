@@ -1,5 +1,6 @@
 import { bestChord, type ChordGuess, chordFit, chordName, type ChordSlice, type ChordSymbol, isDiatonic, romanNumeral, type Slice } from "./chords.ts";
 import { analyzeKeys, type KeyAnalysis, type KeySegment, segmentAtBar } from "./key.ts";
+import { recentreKey } from "./recentre.ts";
 import { keyUsesFlats, mod12, type Mode } from "./pitch.ts";
 
 /**
@@ -473,8 +474,17 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
 
     // The cross-check only means something when there are both kinds of part to compare
     const crossCheckPossible = (options.crossCheckKey ?? true) && roles.includes("backing") && roles.includes("melody");
-    const key = analyzeKeys(barHists, {}, crossCheckPossible ? backingHists : undefined);
-    const sliceChords = chordsPerBar(bars, slices, backingSlices, barFirstSlice, barSliceCount, (bar) => segmentAtBar(key, bar), roles.includes("backing"));
+    let key = analyzeKeys(barHists, {}, crossCheckPossible ? backingHists : undefined);
+    const hasBacking = roles.includes("backing");
+    let sliceChords = chordsPerBar(bars, slices, backingSlices, barFirstSlice, barSliceCount, (bar) => segmentAtBar(key, bar), hasBacking);
+
+    // Notes alone cannot always say where the music is centred (F♯ Dorian is the notes of B major). Where another key
+    // fits the notes better and the chords rest on it more, call the key that. The chords are then worked out again.
+    const recentred = recentreKey(key, barHists, sliceChords.map((c) => c.chord?.root ?? -1), barFirstSlice, barSliceCount);
+    if (recentred !== key) {
+        key = recentred;
+        sliceChords = chordsPerBar(bars, slices, backingSlices, barFirstSlice, barSliceCount, (bar) => segmentAtBar(key, bar), hasBacking);
+    }
 
     // Merge slices into regions. A new region starts when the chord changes or a key section begins.
     const regions: ChordRegion[] = [];
