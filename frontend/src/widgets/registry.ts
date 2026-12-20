@@ -27,16 +27,22 @@ export const widgetDefs: WidgetDef[] = [
     { id: "key", title: "Key", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
     { id: "legend", title: "Colors", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
     { id: "chords", title: "Chords", removable: true, minW: 4, minH: 8, w: 6, h: 12 },
+    { id: "shapes", title: "Chord Shapes", removable: true, minW: 6, minH: 6, w: 12, h: 9 },
 ];
 
 /**
  * The layout of a song nobody has arranged yet: the harmony widgets tiled across the top
- * (chords, key, colours), the score and its lyrics underneath. Widths in each row add up to 12.
+ * (chords, key, colours), the chord shapes in a strip under them, the score and its lyrics beneath.
+ * Widths in each row add up to 12.
  */
 const defaultRows: { height: number; items: { id: string; w: number }[] }[] = [
     {
         height: 12,
         items: [{ id: "chords", w: 6 }, { id: "key", w: 3 }, { id: "legend", w: 3 }],
+    },
+    {
+        height: 9,
+        items: [{ id: "shapes", w: 12 }],
     },
     {
         height: 0, // fill the screen

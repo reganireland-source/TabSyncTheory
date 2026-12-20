@@ -25,6 +25,7 @@ import WidgetGrid from "../components/WidgetGrid.vue";
 import KeyWidget from "../components/KeyWidget.vue";
 import ChordWidget from "../components/ChordWidget.vue";
 import LegendWidget from "../components/LegendWidget.vue";
+import ChordShapeWidget from "../components/ChordShapeWidget.vue";
 import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
 import { NOTE_NAMES_PROFILE_OFFSET } from "../note-names.ts";
@@ -58,7 +59,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -108,6 +109,10 @@ export default defineComponent({
             // key), "string" (one colour per string), or "none". The note staff is the mirror under the tab.
             colorTab: "chord",
             colorNotes: "key",
+            // Chord Shapes: the lowest of the three strings the shell voicings use (2 = D-G-B), and whether
+            // the shapes follow the song's tuning or standard tuning
+            shapeStrings: 2,
+            shapeTuning: "standard",
             // Widget positions for this song; empty until loaded
             layout: [],
             hasSavedLayout: false,
@@ -152,6 +157,17 @@ export default defineComponent({
         };
     },
     computed: {
+        // Open strings of the track on screen, lowest first, for chord shapes in the song's own tuning.
+        // Null unless it is a six-string instrument.
+        songTuning() {
+            // The score and the track arrive after the page is built: depend on them so this is worked out again then
+            void this.selectedTrack;
+            void this.analysis;
+            const tuning = this.api?.score?.tracks[this.selectedTrack]?.staves[0]?.tuning;
+            // alphaTab lists the strings highest first; chord charts read lowest first
+            return tuning && tuning.length === 6 ? [...tuning].reverse() : null;
+        },
+
         // Closeable widgets that are not currently on the page
         hiddenWidgets() {
             return widgetDefs.filter((def) => def.removable && !this.layout.some((item) => item.i === def.id));
@@ -421,6 +437,15 @@ export default defineComponent({
             this.noteNames = this.getConfig("noteNames", false);
             this.chordsOnTab = this.getConfig("chordsOnTab", true);
             this.chordNumeralsOnTab = this.getConfig("chordNumeralsOnTab", false);
+            this.shapeTuning = this.getConfig("shapeTuning", "standard");
+            try {
+                const strings = Number(localStorage.getItem("shapeStrings"));
+                if (Number.isInteger(strings) && strings >= 0 && strings <= 3 && localStorage.getItem("shapeStrings") !== null) {
+                    this.shapeStrings = strings;
+                }
+            } catch (e) {
+                // keep D-G-B
+            }
             this.crossCheckKey = this.getConfig("crossCheckKey", true);
             try {
                 const saved = JSON.parse(localStorage.getItem("noteColorModes") ?? "{}");
@@ -1025,8 +1050,26 @@ export default defineComponent({
 
                 // Used for showing/hiding the "Restart" button
                 // Where playback is, for the widgets that follow along
+                // Playback position. Beat events say which bar it is when something plays; the player's own position
+                // (continuous) says how far through the bar we are, and carries on into the next bar by itself, so
+                // the widgets that follow along are not held up by a part that rests for a bar.
                 this.api.playedBeatChanged.on((beat) => {
-                    this.playPos = { bar: beat.voice.bar.index, tick: beat.playbackStart };
+                    const bar = beat.voice.bar.index;
+                    this.playPos = { bar, tick: this.tickInBar(bar, this.lastPlayerTick) ?? beat.playbackStart };
+                });
+
+                this.api.playerPositionChanged.on((e) => {
+                    this.lastPlayerTick = e.currentTick;
+                    let bar = this.playPos.bar;
+                    // Normally still in the same bar; if the music has run on, follow it. (A repeat jumps back
+                    // instead, and the beat events pick that up.)
+                    for (let step = 0; step < 4 && this.api.score?.masterBars[bar]; step++, bar++) {
+                        const tick = this.tickInBar(bar, e.currentTick);
+                        if (tick !== null) {
+                            this.playPos = { bar, tick };
+                            return;
+                        }
+                    }
                 });
 
                 this.api.playbackRangeChanged.on(() => {
@@ -1993,6 +2036,32 @@ export default defineComponent({
             }
         },
 
+        // Ticks into a bar for a player tick, or null if that tick is not inside the bar. Uses alphaTab's tick
+        // lookup (the same internal the selection code already uses).
+        tickInBar(bar, playerTick) {
+            const masterBar = this.api?.score?.masterBars[bar];
+            const start = masterBar ? this.api._tickCache?.getMasterBarStart?.(masterBar) : undefined;
+            if (start === undefined || playerTick === undefined) {
+                return null;
+            }
+            const tick = playerTick - start;
+            return tick >= 0 && tick < masterBar.calculateDuration() ? tick : null;
+        },
+
+        setShapeStrings(value) {
+            this.shapeStrings = value;
+            try {
+                localStorage.setItem("shapeStrings", String(value));
+            } catch (e) {
+                // not remembered, still applied
+            }
+        },
+
+        setShapeTuning(value) {
+            this.shapeTuning = value;
+            this.setConfig("shapeTuning", value);
+        },
+
         setCrossCheckKey(value) {
             this.crossCheckKey = value;
             this.setConfig("crossCheckKey", value);
@@ -2308,6 +2377,19 @@ export default defineComponent({
                     :position="playPos"
                     :numerals-on-tab="chordNumeralsOnTab"
                     @update:numerals-on-tab="setChordNumeralsOnTab"
+                    @seek="seekToTick"
+                />
+            </template>
+            <template #shapes>
+                <ChordShapeWidget
+                    :analysis="analysis"
+                    :position="playPos"
+                    :song-tuning="songTuning"
+                    :song-tuning-name="tab.tuning || ''"
+                    :tuning-mode="shapeTuning"
+                    :string-set="shapeStrings"
+                    @update:string-set="setShapeStrings"
+                    @update:tuning-mode="setShapeTuning"
                     @seek="seekToTick"
                 />
             </template>
