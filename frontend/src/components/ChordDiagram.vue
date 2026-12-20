@@ -42,6 +42,7 @@ const dots = computed(() =>
         .map((fret, string) => ({ fret, string }))
         .filter((d) => d.fret !== null && d.fret > 0 && d.fret >= props.base && d.fret < props.base + FRETS)
         .map((d) => ({
+            fret: d.fret,
             cx: x(d.string),
             cy: rowY(d.fret),
             finger: props.fingers ? props.fingers[d.string] : null,
@@ -54,6 +55,15 @@ const markers = computed(() =>
     props.frets.map((fret, string) => ({ fret, string })).filter((m) => (m.fret === null && !isShell.value) || m.fret === 0)
         .map((m) => ({ cx: x(m.string), kind: m.fret === null ? "mute" : "open", note: isShell.value ? props.notes[m.string] : null }))
 );
+
+// A shell voicing is read by its two ends: the lowest and highest fret it uses, each written beside its row
+const span = computed(() => {
+    if (!isShell.value) {
+        return null;
+    }
+    const frets = dots.value.map((d) => d.fret);
+    return frets.length ? { lo: Math.min(...frets), hi: Math.max(...frets) } : null;
+});
 
 const barreRect = computed(() => {
     const b = props.barre;
@@ -69,7 +79,12 @@ const barreRect = computed(() => {
         <!-- Nut (thick) at the top when the chart starts on fret 1, otherwise just a top line and the fret number -->
         <line :x1="x(0)" :x2="x(STRINGS - 1)" :y1="TOP" :y2="TOP" stroke="currentColor" :stroke-width="base === 1 ? 2.6 : 0.8" />
         <!-- Where on the neck this is: big and bold, because for a shell voicing it is the whole point -->
-        <g v-if="base > 1" fill="currentColor">
+        <g v-if="span" fill="currentColor">
+            <text :x="x(0) - 6" :y="rowY(span.lo) + 4" text-anchor="end" font-size="11.5" font-weight="800">{{ span.lo }}</text>
+            <text v-if="span.hi - span.lo >= 2" :x="x(0) - 6" :y="rowY(span.lo) + 4 + 6.5" text-anchor="end" font-size="5.2" opacity="0.75">fret</text>
+            <text v-if="span.hi !== span.lo" :x="x(0) - 6" :y="rowY(span.hi) + 4" text-anchor="end" font-size="11.5" font-weight="800">{{ span.hi }}</text>
+        </g>
+        <g v-else-if="base > 1" fill="currentColor">
             <text :x="x(0) - 6" :y="TOP + ROW * 0.62" text-anchor="end" font-size="11.5" font-weight="800">{{ base }}</text>
             <text :x="x(0) - 6" :y="TOP + ROW * 0.62 + 6.5" text-anchor="end" font-size="5.2" opacity="0.75">fret</text>
         </g>

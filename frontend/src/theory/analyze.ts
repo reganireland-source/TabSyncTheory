@@ -85,6 +85,9 @@ export interface AnalyzeOptions {
     crossCheckKey?: boolean;
 }
 
+/** Notes per beat, on average, above which a part is playing chords even if its name says lead */
+const CHORDAL_POLYPHONY = 3;
+
 const MELODY_NAME = /vocal|voice|sing|lead|solo|melod|flute|sax|violin|trumpet|clarinet|oboe|ocarina/i;
 const BACKING_NAME = /bass|piano|keys|keyboard|organ|rhodes|harpsichord|string|pad|ensemble|choir|rhythm|chord|acoustic/i;
 
@@ -166,6 +169,12 @@ const MELODY_CHORD_WEIGHT = 0.5;
  * better than one does. Runs, licks and ornaments never get a chord of their own.
  */
 const SPLIT_GAIN = 0.12;
+/** Two chords on the same root where one is a suspension (Dsus4 then D) need much less to split a bar, since the bass never moves */
+const SUSPENSION_SPLIT_GAIN = 0.03;
+const isSus = (c: ChordSymbol) => c.suffix === "sus4" || c.suffix === "sus2";
+function suspensionResolves(a: ChordSymbol, b: ChordSymbol): boolean {
+    return a.root === b.root && isSus(a) !== isSus(b);
+}
 const CLEAR_FIT = 0.6;
 const MIN_PART_SLICES = 3;
 /** A bar with less than this share of a typical bar's sound is too thin to judge: it keeps the chord before. */
@@ -337,7 +346,7 @@ function chordsPerBar(
             const b = a ? judge(half, n, a.chord) : null;
             if (a && b && !sameType(a.chord, b.chord) && a.fit >= CLEAR_FIT && b.fit >= CLEAR_FIT && a.pitchClasses >= 2 && b.pitchClasses >= 2) {
                 const split = (half * a.fit + (n - half) * b.fit) / n;
-                if (split - whole.fit >= SPLIT_GAIN) {
+                if (split - whole.fit >= (suspensionResolves(a.chord, b.chord) ? SUSPENSION_SPLIT_GAIN : SPLIT_GAIN)) {
                     segments = [{ from: 0, to: half, guess: a }, { from: half, to: n, guess: b }];
                 }
             }
@@ -377,7 +386,9 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
     const bassParts = tracks.map(isBassPart);
     const hasBassPart = bassParts.includes(true);
     // Parts that carry the harmony: bass, keys, strings, rhythm guitar. A lead guitar stays a lead even when it plays chords.
-    const backsChords = tracks.map((t, i) => bassParts[i] || (roles[i] === "backing" && !MELODY_NAME.test(t.name)));
+    // A part named "lead" that is nearly all full chords (three or more notes on a beat, as in a part strumming Dsus4 and
+    // D) is playing harmony whatever it is called.
+    const backsChords = tracks.map((t, i) => bassParts[i] || (roles[i] === "backing" && (!MELODY_NAME.test(t.name) || measurePart(t).polyphony >= CHORDAL_POLYPHONY)));
     const leadsOverBacking = roles.includes("backing") && roles.includes("melody");
 
     for (const bar of bars) {
@@ -480,7 +491,7 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
 
     // Notes alone cannot always say where the music is centred (F♯ Dorian is the notes of B major). Where another key
     // fits the notes better and the chords rest on it more, call the key that. The chords are then worked out again.
-    const recentred = recentreKey(key, barHists, sliceChords.map((c) => c.chord?.root ?? -1), barFirstSlice, barSliceCount);
+    const recentred = recentreKey(key, barHists, sliceChords.map((c) => c.chord?.root ?? -1), barFirstSlice, barSliceCount, sliceChords.map((c) => c.chord));
     if (recentred !== key) {
         key = recentred;
         sliceChords = chordsPerBar(bars, slices, backingSlices, barFirstSlice, barSliceCount, (bar) => segmentAtBar(key, bar), hasBacking);

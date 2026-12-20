@@ -42,6 +42,7 @@ import { importTabFromUrl } from "./songsterr/import-tab.ts";
 import { applyExactSync, autoApplyBestSource, listSourcesForTab } from "./songsterr/reference-sync.ts";
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
+import { cleanParams, refineSync, syncAccuracyReport } from "./sync/accuracy.ts";
 import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
 import { getLayout, LayoutSchema, parseLayoutMode, resetLayout, saveLayout } from "./layout.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
@@ -640,6 +641,30 @@ export async function main() {
                 ok: true,
                 ...result,
             });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Sync accuracy: how the saved sync sits on the recording, per bar. Query parameters adjust the measuring.
+    app.get("/api/tab/:id/audio/:filename/sync-accuracy", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.param("filename");
+            checkFilename(filename);
+            return c.json({ ok: true, ...await syncAccuracyReport(c.req.param("id"), filename, cleanParams(c.req.query())) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Propose a refined sync (judged on held-out onsets); only saved when apply=1
+    app.post("/api/tab/:id/audio/:filename/sync-refine", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.param("filename");
+            checkFilename(filename);
+            return c.json({ ok: true, ...await refineSync(c.req.param("id"), filename, cleanParams(c.req.query()), c.req.query("apply") === "1") });
         } catch (e) {
             return generalError(c, e);
         }

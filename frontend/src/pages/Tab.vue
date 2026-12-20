@@ -719,6 +719,37 @@ export default defineComponent({
             this.playing = !this.playing;
         },
 
+        // Transport: back to the start (of the highlighted range, if there is one), and bar by bar
+        restartSong() {
+            if (!this.api || !this.ready) {
+                return;
+            }
+            const range = this.api.playbackRange;
+            this.seekToTick(range ? range.startTick : 0);
+            if (this.playing) {
+                this.startPlayback();
+            }
+        },
+
+        // A bar back: to the start of this bar, or the one before when already near its start
+        rewindBar() {
+            const masterBars = this.api?.score?.masterBars;
+            if (!masterBars?.length || !this.ready) {
+                return;
+            }
+            const { bar, tick } = this.playPos;
+            const nearStart = tick < masterBars[bar].calculateDuration() / 8;
+            this.seekToTick(masterBars[nearStart ? Math.max(0, bar - 1) : bar].start);
+        },
+
+        forwardBar() {
+            const masterBars = this.api?.score?.masterBars;
+            if (!masterBars?.length || !this.ready) {
+                return;
+            }
+            this.seekToTick(masterBars[Math.min(masterBars.length - 1, this.playPos.bar + 1)].start);
+        },
+
         play() {
             if (!this.api || !this.ready) {
                 return;
@@ -2700,6 +2731,15 @@ export default defineComponent({
                     Restart
                 </button>
 
+                <div class="btn-group transport" role="group" aria-label="Transport">
+                    <button class="btn btn-secondary" title="Back to the start" @click="restartSong()">
+                        <font-awesome-icon :icon='["fas", "backward-step"]' />
+                    </button>
+                    <button class="btn btn-secondary" title="Back a bar" @click="rewindBar()">
+                        <font-awesome-icon :icon='["fas", "backward"]' />
+                    </button>
+                </div>
+
                 <button class="btn btn-primary" @click="playPause" :class="{ active: playing }">
                     <span v-if="!playing">
                         <font-awesome-icon :icon='["fas", "play"]' />
@@ -2709,6 +2749,9 @@ export default defineComponent({
                         <font-awesome-icon :icon='["fas", "pause"]' />
                         Pause
                     </span>
+                </button>
+                <button class="btn btn-secondary" title="Forward a bar" @click="forwardBar()">
+                    <font-awesome-icon :icon='["fas", "forward"]' />
                 </button>
                 <button class="btn btn-secondary" @click="loop()" :class="{ active: isLooping }">
                     <font-awesome-icon :icon='["fas", "check"]' v-if="isLooping" />

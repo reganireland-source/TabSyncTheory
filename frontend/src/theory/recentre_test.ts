@@ -69,3 +69,32 @@ Deno.test("recentreKey: neighbouring sections that end up in the same key become
     const result = recentreKey(key, barHists, sliceRoots, barFirstSlice, barSliceCount);
     assertEquals(result.segments.map((s) => [s.startBar, s.endBar, s.tonic, s.mode]), [[0, 15, 6, "minor"]]);
 });
+
+Deno.test("recentreKey: an unsure call for the relative major of the song's home key is the home key", () => {
+    // C♯ minor chords throughout (C♯m, A, E, B7-ish roots 1, 9, 4), notes of E major / C♯ minor; the second half was called E major
+    const E_MAJOR = [0, 6, 0, 3, 5, 0, 5, 0, 5, 3, 0, 4].map((w) => w / 36); // C♯ D♯ E F♯ G♯ A B
+    const bars = Array.from({ length: 16 }, (_, i) => ({ hist: E_MAJOR, root: [1, 1, 4, 1][i % 4] }));
+    const { barHists, sliceRoots, barFirstSlice, barSliceCount } = song(bars);
+    const first = { ...segment(0, 7, 1, "minor"), likely: [{ tonic: 1, mode: "minor" as const, p: 0.78 }, { tonic: 8, mode: "minor" as const, p: 0.14 }] };
+    const second = { ...segment(8, 15, 4, "major"), confidence: 0.2, likely: [{ tonic: 4, mode: "major" as const, p: 0.48 }, { tonic: 1, mode: "minor" as const, p: 0.31 }] };
+    const result = recentreKey(keyOf(first, second), barHists, sliceRoots, barFirstSlice, barSliceCount);
+    assertEquals(result.segments.length, 1);
+    assertEquals([result.segments[0].tonic, result.segments[0].mode], [1, "minor"]);
+});
+
+Deno.test("recentreKey: a section the notes call a neighbouring key is the home key when its chords are only the home key's", () => {
+    // A minor chords throughout (Am, F, C, G, Dm); the middle was called G major, which has no F or Dm
+    const A_MINOR = [4, 0, 3, 0, 4, 3, 0, 4, 0, 5, 0, 1].map((w) => w / 28);
+    const G_MAJOR_ISH = [4, 0, 3, 0, 4, 0, 1, 4, 0, 5, 0, 1].map((w) => w / 24);
+    const roots = [9, 5, 0, 7, 2, 9, 0, 7];
+    const bars = Array.from({ length: 24 }, (_, i) => ({ hist: i >= 8 && i < 16 ? G_MAJOR_ISH : A_MINOR, root: roots[i % 8] }));
+    const { barHists, sliceRoots, barFirstSlice, barSliceCount } = song(bars);
+    const chordOf = (root: number) => ({ root, suffix: [2, 4, 9].includes(root) ? "m" : "", slashBass: -1 });
+    const sliceChords = sliceRoots.map(chordOf);
+    const first = { ...segment(0, 7, 9, "minor"), likely: [{ tonic: 9, mode: "minor" as const, p: 0.7 }] };
+    const middle = { ...segment(8, 15, 7, "major"), likely: [{ tonic: 7, mode: "major" as const, p: 0.85 }, { tonic: 4, mode: "minor" as const, p: 0.07 }] };
+    const last = { ...segment(16, 23, 9, "minor"), likely: [{ tonic: 9, mode: "minor" as const, p: 0.5 }] };
+    const result = recentreKey(keyOf(first, middle, last), barHists, sliceRoots, barFirstSlice, barSliceCount, sliceChords);
+    assertEquals(result.segments.length, 1);
+    assertEquals([result.segments[0].tonic, result.segments[0].mode], [9, "minor"]);
+});

@@ -76,6 +76,14 @@ export default defineComponent({
     beforeUnmount() {
         this.stopSeparatePolling();
     },
+    computed: {
+        // The recording Songsterr itself plays with this tab, if its timing fits the tab's bars: the one to offer first
+        bestSongsterrSource() {
+            const sources = this.songsterrSources?.sources ?? [];
+            const fitting = sources.filter((s) => s.matchesTab);
+            return fitting.find((s) => s.feature === null) ?? fitting[0] ?? null;
+        },
+    },
     methods: {
         async load() {
             this.isLoading = true;
@@ -879,20 +887,44 @@ export default defineComponent({
 
             <div
                 class="mb-5 songsterr-box"
-                v-if="songsterrSources && songsterrSources.available && songsterrSources.sources && songsterrSources.sources.length"
+                v-if="songsterrSources && songsterrSources.available && ((songsterrSources.sources && songsterrSources.sources.length) || songsterrSources.error)"
             >
                 <h3 class="mb-2">Songsterr exact sync
                     <span class="badge bg-success align-middle">recommended</span>
                 </h3>
-                <p class="text-secondary">
-                    Songsterr publishes exact measure-by-measure timing for these recordings of
-                    <strong>{{ songsterrSources.artist }} - {{ songsterrSources.title }}</strong>.
-                    Pick one and it downloads the audio and locks the tab to it — no guesswork.
+                <div v-if="bestSongsterrSource" class="alert alert-success d-flex justify-content-between align-items-center gap-3">
+                    <div>
+                        <strong>{{ songsterrSources.artist }} - {{ songsterrSources.title }}</strong>:
+                        Songsterr's own recording ({{ bestSongsterrSource.label }}) was found, and its timing fits this tab bar for bar.
+                        <div class="small">
+                            Download it as an MP3 and the tab lines up exactly: no offset to hunt for, and no drift.
+                            <a :href="`https://www.youtube.com/watch?v=${bestSongsterrSource.videoId}`" target="_blank">Listen first</a>
+                        </div>
+                    </div>
+                    <button
+                        class="btn btn-primary flex-shrink-0"
+                        :disabled="songsterrApplying !== null || audioDownloadingId !== null"
+                        @click="applySongsterrSource(bestSongsterrSource)"
+                    >
+                        {{ songsterrApplying === bestSongsterrSource.videoId ? "Downloading..." : "Download MP3 and sync" }}
+                    </button>
+                </div>
+                <p v-else-if="!songsterrSources.error" class="text-secondary">
+                    Songsterr publishes measure-by-measure timing for these recordings of
+                    <strong>{{ songsterrSources.artist }} - {{ songsterrSources.title }}</strong>, but none fits this tab's bars exactly,
+                    so each may be a little off.
                 </p>
-                <div v-if="songsterrSources.error" class="alert alert-warning">{{ songsterrSources.error }}</div>
+                <div class="text-secondary small mb-1" v-if="bestSongsterrSource && (songsterrSources.sources || []).length > 1">Other Songsterr recordings</div>
+                <div v-if="songsterrSources.error" class="alert alert-warning">
+                    Couldn't get Songsterr's own recording: {{ songsterrSources.error }}
+                    <div v-if="/403|429/.test(songsterrSources.error)" class="small mt-1">
+                        Songsterr is blocking this computer's requests. Open songsterr.com in your browser, pass its quick check, and paste the
+                        Cookie header into <router-link to="/settings">Settings</router-link> (Songsterr cookie); then reload this page.
+                    </div>
+                </div>
                 <div class="list-group">
                     <div
-                        v-for="s in (songsterrShowAll ? songsterrSources.sources : songsterrSources.sources.slice(0, 4))"
+                        v-for="s in (songsterrShowAll ? songsterrSources.sources || [] : (songsterrSources.sources || []).slice(0, 4))"
                         :key="s.videoId + '-' + s.pointCount"
                         class="list-group-item d-flex justify-content-between align-items-center"
                     >
@@ -917,7 +949,7 @@ export default defineComponent({
                     </div>
                 </div>
                 <button
-                    v-if="songsterrSources.sources.length > 4"
+                    v-if="(songsterrSources.sources || []).length > 4"
                     class="btn btn-sm btn-link px-0 mt-1"
                     @click="songsterrShowAll = !songsterrShowAll"
                 >
@@ -956,7 +988,11 @@ export default defineComponent({
                     </div>
                 </div>
 
-                <div class="mb-4">
+                <details class="mb-4" :open="!bestSongsterrSource">
+                    <summary class="mb-2 text-secondary">
+                        <template v-if="bestSongsterrSource">Or search Spotify and YouTube for a different recording (these are synced by listening, so they can drift)</template>
+                        <template v-else>Search Spotify and YouTube for a recording</template>
+                    </summary>
                     <label class="form-label">Search for the song (Spotify + YouTube)</label>
                     <div class="input-group mb-2">
                         <input
@@ -1026,7 +1062,7 @@ export default defineComponent({
                             </div>
                         </div>
                     </div>
-                </div>
+                </details>
 
                 <div class="mb-5">
                     <div v-for="audio in audioList" class="audio-item mb-3 pb-3" :key="audio.id">
