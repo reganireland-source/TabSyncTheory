@@ -78,51 +78,37 @@ const staves = computed(() => [
                 </select>
             </div>
 
-            <p v-if="!staff.available" class="note">Turn on <strong>Note names</strong> in the toolbar to show this staff.</p>
-
-            <ul v-if="staff.legend" class="rows">
+            <p v-if="!staff.available" class="note">Turn on <strong>Note names</strong> in the Tab widget to show this staff.</p>
+            <ul v-else-if="staff.legend" class="chips">
                 <li v-for="row in staff.legend.rows" :key="row.n">
-                    <span class="dot" :style="{ background: DEGREE_COLORS[row.n - 1] }">{{ row.n }}</span>
-                    {{ row.label }}
+                    <span class="dot" :style="{ background: DEGREE_COLORS[row.n - 1] }">{{ row.n }}</span>{{ row.label }}
                 </li>
-                <li>
-                    <span class="dot" :style="{ background: OUTSIDE_COLOR }"></span>
-                    {{ staff.legend.outside }}
-                </li>
+                <li class="outside"><span class="dot" :style="{ background: OUTSIDE_COLOR }"></span>{{ staff.legend.outside }}</li>
             </ul>
             <p v-else-if="staff.mode === 'string'" class="note">One colour per string.</p>
             <p v-else class="note">Notes keep the default colour.</p>
         </section>
 
         <section v-if="showAlterations">
-            <div class="head"><span class="title">Flats and sharps</span></div>
-            <p class="note">
-                A <strong>♭</strong> or <strong>♯</strong> before a note means it is lowered or raised from the major scale. The colour
-                still says which number it is, so a lime ♭ is a minor 3rd.
-            </p>
-            <ul class="rows">
+            <div class="head">
+                <span class="title">Flats and sharps</span>
+                <span class="hint">same colour, lowered or raised: a lime ♭ is a minor 3rd</span>
+            </div>
+            <ul class="chips">
                 <li v-for="a in alterations" :key="a.label">
-                    <span class="pill" :style="{ background: DEGREE_COLORS[a.n - 1] }"><sup>{{ a.mark }}</sup>{{ a.n }}</span>
-                    {{ a.label }}
+                    <span class="pill" :style="{ background: DEGREE_COLORS[a.n - 1] }"><sup>{{ a.mark }}</sup>{{ a.n }}</span>{{ a.label }}
                 </li>
             </ul>
-            <p class="note">In a minor key the 3rd, 6th and 7th of the scale carry a ♭ in the same way.</p>
         </section>
-
-        <p class="foot">
-            Both views use the same seven colours: on a song's home chord they match note for note, and on every other chord they
-            differ.
-        </p>
     </div>
 </template>
 
 <style scoped lang="scss">
 .legend-widget {
-    padding: 10px 14px;
-}
-
-section {
-    margin-bottom: 14px;
+    padding: 6px 14px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
 }
 
 .head {
@@ -130,19 +116,24 @@ section {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    margin-bottom: 6px;
+    margin-bottom: 2px;
 
     .title {
-        font-size: 0.72rem;
+        font-size: 0.68rem;
         text-transform: uppercase;
         letter-spacing: 0.06em;
-        opacity: 0.7;
+        opacity: 0.6;
+    }
+
+    .hint {
+        font-size: 0.7rem;
+        opacity: 0.5;
     }
 
     select {
         max-width: 60%;
-        padding: 1px 4px;
-        font-size: 0.8rem;
+        padding: 0 4px;
+        font-size: 0.75rem;
         color: inherit;
         background: rgba(128, 128, 128, 0.15);
         border: 1px solid rgba(128, 128, 128, 0.4);
@@ -154,19 +145,24 @@ section {
     }
 }
 
-.rows {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-    gap: 4px 10px;
+// Each entry is a small chip, and they flow along the line instead of sitting in a grid of empty cells
+.chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     margin: 0;
     padding: 0;
     list-style: none;
-    font-size: 0.82rem;
 
     li {
-        display: flex;
+        display: inline-flex;
         align-items: center;
-        gap: 7px;
+        gap: 5px;
+        padding: 1px 8px 1px 2px;
+        border-radius: 999px;
+        background: rgba(128, 128, 128, 0.14);
+        font-size: 0.76rem;
+        white-space: nowrap;
     }
 }
 
@@ -175,11 +171,11 @@ section {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 17px;
+    height: 17px;
     border-radius: 50%;
     color: #fff;
-    font-size: 0.7rem;
+    font-size: 0.64rem;
     font-weight: 700;
 }
 
@@ -188,12 +184,12 @@ section {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 28px;
-    height: 20px;
-    padding: 0 6px;
-    border-radius: 10px;
+    min-width: 25px;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 9px;
     color: #fff;
-    font-size: 0.7rem;
+    font-size: 0.64rem;
     font-weight: 700;
 
     sup {
@@ -203,14 +199,8 @@ section {
 }
 
 .note {
-    margin: 4px 0;
-    font-size: 0.82rem;
+    margin: 2px 0;
+    font-size: 0.78rem;
     opacity: 0.65;
-}
-
-.foot {
-    margin: 0;
-    font-size: 0.72rem;
-    opacity: 0.55;
 }
 </style>

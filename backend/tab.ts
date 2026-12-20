@@ -481,9 +481,15 @@ export async function updateAudio(tab: TabInfo, filename: string, data: SyncRequ
     await updateConfigJSON(tab.id, async (config) => {
         // Find existing audio entry or create new one
         const existingIndex = config.audio.findIndex((a: AudioData) => a.filename === filename);
+        const existing: AudioData | undefined = config.audio[existingIndex];
+        // Saving the same sync again (the settings page does this) keeps its measured accuracy; changing it by hand
+        // drops it, because the measurement was of the old sync.
+        const unchanged = existing !== undefined && existing.syncMethod === data.syncMethod &&
+            existing.simpleSync === data.simpleSync && existing.advancedSync === data.advancedSync;
         const audioData = AudioDataSchema.parse({
             filename,
             ...data,
+            syncAccuracy: data.syncAccuracy ?? (unchanged ? existing.syncAccuracy : undefined),
         });
 
         if (existingIndex >= 0) {

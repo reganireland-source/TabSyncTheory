@@ -21,34 +21,69 @@ export interface WidgetDef {
     h: number;
 }
 
+// The order here is the order of the switches across the top of the page
 export const widgetDefs: WidgetDef[] = [
+    { id: "chords", title: "Chords", removable: true, minW: 4, minH: 6, w: 6, h: 10 },
+    { id: "key", title: "Key", removable: true, minW: 3, minH: 4, w: 6, h: 5 },
+    { id: "legend", title: "Colors", removable: true, minW: 3, minH: 4, w: 6, h: 5 },
+    { id: "nextLyric", title: "Next Lyric", removable: true, minW: 4, minH: 3, w: 12, h: 5 },
+    { id: "shapes", title: "Chord Shapes", removable: true, minW: 6, minH: 6, w: 12, h: 9 },
+    { id: "fretboard", title: "Fretboard", removable: true, minW: 6, minH: 4, w: 12, h: 9 },
     { id: "tab", title: "Tab", removable: false, minW: 4, minH: 8, w: 8, h: 0 },
     { id: "lyrics", title: "Lyrics", removable: true, minW: 2, minH: 6, w: 4, h: 0 },
-    { id: "key", title: "Key", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
-    { id: "legend", title: "Colors", removable: true, minW: 3, minH: 8, w: 3, h: 12 },
-    { id: "chords", title: "Chords", removable: true, minW: 4, minH: 8, w: 6, h: 12 },
-    { id: "shapes", title: "Chord Shapes", removable: true, minW: 6, minH: 6, w: 12, h: 9 },
 ];
 
 /**
- * The layout of a song nobody has arranged yet: the harmony widgets tiled across the top
- * (chords, key, colours), the chord shapes in a strip under them, the score and its lyrics beneath.
- * Widths in each row add up to 12.
+ * A song has two layouts: one for studying it ("learn") and one for playing it ("perform"). Each is saved
+ * separately, and each starts from its own default.
  */
-const defaultRows: { height: number; items: { id: string; w: number }[] }[] = [
+export type LayoutMode = "learn" | "perform";
+
+export const layoutModes: { id: LayoutMode; title: string; hint: string }[] = [
+    { id: "learn", title: "Learn", hint: "Study layout: the theory, chords and shapes around the tab" },
+    { id: "perform", title: "Perform", hint: "Performance layout: what you need in front of you while playing" },
+];
+
+interface Row {
+    height: number;
+    // `h` is a height within the row; `below` puts the widget under the one before it, in the same columns
+    items: { id: string; w: number; h?: number; below?: boolean }[];
+}
+
+/**
+ * The layout of a song nobody has arranged yet: the harmony widgets tiled across the top (chords, key, colours), the
+ * line being sung and the chord shapes in strips under them, the score and its lyrics beneath. Widths in each row add
+ * up to 12.
+ */
+const standardRows: Row[] = [
     {
-        height: 12,
-        items: [{ id: "chords", w: 6 }, { id: "key", w: 3 }, { id: "legend", w: 3 }],
+        height: 10,
+        items: [{ id: "chords", w: 6 }, { id: "key", w: 6, h: 5 }, { id: "legend", w: 6, h: 5, below: true }],
+    },
+    {
+        height: 5,
+        items: [{ id: "nextLyric", w: 12 }],
     },
     {
         height: 9,
         items: [{ id: "shapes", w: 12 }],
     },
     {
+        height: 9,
+        items: [{ id: "fretboard", w: 12 }],
+    },
+    {
         height: 0, // fill the screen
         items: [{ id: "tab", w: 8 }, { id: "lyrics", w: 4 }],
     },
 ];
+
+// For now both modes start from the same arrangement. They are separate entries so that either can be changed
+// on its own later without touching the other.
+const defaultRows: Record<LayoutMode, Row[]> = {
+    learn: standardRows,
+    perform: standardRows,
+};
 
 /** vue-grid-layout style item: `i` is the widget id. */
 export interface LayoutItem {
@@ -75,20 +110,48 @@ function fullHeight(def: WidgetDef): number {
     return def.h > 0 ? def.h : rowsToFillScreen();
 }
 
-export function defaultLayout(): LayoutItem[] {
+export function defaultLayout(mode: LayoutMode = "learn"): LayoutItem[] {
     const items: LayoutItem[] = [];
     let y = 0;
-    for (const row of defaultRows) {
+    for (const row of defaultRows[mode]) {
         // The score row is never shorter than a few systems, even on a small window
         const height = row.height > 0 ? row.height : Math.max(14, rowsToFillScreen());
         let x = 0;
-        for (const { id, w } of row.items) {
-            items.push({ i: id, x, y, w, h: height });
-            x += w;
+        let top = y; // where the next widget in this row starts, so a stacked one goes under the last
+        let lastW = 0;
+        for (const { id, w, h, below } of row.items) {
+            const itemH = h ?? height;
+            if (below) {
+                items.push({ i: id, x: x - lastW, y: top, w: lastW, h: itemH });
+            } else {
+                top = y;
+                items.push({ i: id, x, y, w, h: itemH });
+                x += w;
+                lastW = w;
+            }
+            top += itemH;
         }
         y += height;
     }
     return items;
+}
+
+/**
+ * Put `item` where it is and move whatever now overlaps it out of the way, downwards, the way the grid itself would.
+ * Used to bring a switched-off widget back to its old place: the widgets that moved up to fill the gap are pushed
+ * back down below it.
+ */
+export function placeAndPush(item: LayoutItem, existing: LayoutItem[]): LayoutItem[] {
+    const placed: LayoutItem[] = [item];
+    const others = [...existing].sort((a, b) => a.y - b.y || a.x - b.x);
+    for (const other of others) {
+        const moved = { ...other };
+        for (let blocker = placed.find((p) => overlaps(p, moved)); blocker; blocker = placed.find((p) => overlaps(p, moved))) {
+            moved.y = blocker.y + blocker.h;
+        }
+        placed.push(moved);
+    }
+    return placed;
 }
 
 function overlaps(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean {
@@ -117,10 +180,10 @@ export function newLayoutItem(def: WidgetDef, existing: LayoutItem[]): LayoutIte
  * Turn a saved layout into one the grid can show: drop widgets that no longer
  * exist and always keep the tab, so a stale file can never leave a blank page.
  */
-export function sanitizeLayout(saved: LayoutItem[]): LayoutItem[] {
+export function sanitizeLayout(saved: LayoutItem[], mode: LayoutMode = "learn"): LayoutItem[] {
     const items = saved.filter((item) => getWidgetDef(item.i));
     if (!items.some((item) => item.i === "tab")) {
-        return defaultLayout();
+        return defaultLayout(mode);
     }
     return items.map((item) => {
         const def = getWidgetDef(item.i)!;

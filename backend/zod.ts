@@ -73,10 +73,22 @@ export const YoutubeAddDataSchema = z.object({
 });
 export type YoutubeData = z.infer<typeof YoutubeAddDataSchema>;
 
+/**
+ * How well the auto-sync engine thinks it did: how many standard deviations the tab's note onsets line up with the
+ * audio's beyond what chance would give (z), and a plain-language level. Only present when the sync was found by the
+ * engine; a sync set or edited by hand has no accuracy to report.
+ */
+export const SyncAccuracySchema = z.object({
+    level: z.enum(["good", "fair", "poor"]),
+    z: z.number(),
+});
+export type SyncAccuracy = z.infer<typeof SyncAccuracySchema>;
+
 export const SyncRequestSchema = z.object({
     syncMethod,
     simpleSync,
     advancedSync,
+    syncAccuracy: SyncAccuracySchema.optional(),
 });
 export type SyncRequest = z.infer<typeof SyncRequestSchema>;
 
@@ -85,6 +97,7 @@ export const AudioDataSchema = z.object({
     syncMethod: syncMethod.default("simple"),
     simpleSync: simpleSync.default(0),
     advancedSync: advancedSync.default(""),
+    syncAccuracy: SyncAccuracySchema.optional(),
 });
 
 export type AudioData = z.infer<typeof AudioDataSchema>;

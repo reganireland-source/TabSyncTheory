@@ -1,21 +1,88 @@
 <div align="center" width="100%">
-    <img src="./frontend/public/icon.png" width="128" alt="TabSync" />
+    <img src="./frontend/public/icon.png" width="128" alt="TabSyncTheory" />
 </div>
 
-# TabSync
+# TabSyncTheory
 
-A self-hosted guitar/bass tab player and practice tool that **syncs tabs to real recordings**. Give it a Songsterr link and it fetches the tab, finds the audio (Spotify or YouTube), works out the
-timing, and locks them together — playable in the browser, or exported as a single Guitar Pro file.
+A self-hosted guitar/bass tab player that helps you understand **the theory behind the tab**, not just the fingering.
 
-TabSync is a fork of **[It's MyTabs](https://github.com/louislam/its-mytabs)** by **[louislam](https://github.com/louislam)**, extended with an automatic tab↔audio sync engine, a Songsterr importer,
-audio acquisition, and a Guitar Pro exporter.
+Open a tab and it shows you what is happening musically: the **key** (and where it changes), the **chord in every bar** with its
+roman numeral, the **shapes** to play each chord, and the **role of every note**, coloured by its place in the chord and in the key, so a song can be
+understood and not only memorised. It plays along with a real recording and keeps the **lyrics** in view.
 
-> **Credits first:** the tab rendering (alphaTab), the player, the MIDI synth, the source separation, and the entire web UI are **louislam's work** from _It's MyTabs_ (MIT). TabSync builds the
-> tab-acquisition, audio-acquisition, sync-engine, export, and practice layers on top of it. See [Credits](#credits).
+## Standing on the shoulders of others
+
+TabSyncTheory is a small layer of ideas on top of a great deal of other people's careful, generous work. **It would not exist without them**, and nearly everything
+that makes it useful as a tab player is theirs:
+
+| | Project | Author | What it is |
+| --- | --- | --- | --- |
+| 1 | [**alphaTab**](https://github.com/CoderLine/alphaTab) | Daniel Kuschny and contributors | The engine that reads, draws and plays the tab. The score you see is alphaTab's. |
+| 2 | [**It's MyTabs**](https://github.com/louislam/its-mytabs) | [Louis Lam](https://github.com/louislam) | The self-hosted app: the server, the whole interface, the player, the synth, stem separation. |
+| 3 | [**TabSync**](https://github.com/sarjeelbzaman-beep/TabSync) | [Sarjeel](https://github.com/sarjeelbzaman-beep) | Songsterr import, audio download, the automatic tab-to-audio sync engine, Guitar Pro export, practice tools. This project was begun from it. |
+| 4 | **TabSyncTheory** | [Regan Ireland](https://github.com/reganireland-source) | The theory layer described below. |
+
+If you want a great tab player, or a tab-to-audio syncer, **please use and support those projects directly**; this one is only worth running because they exist.
+Everything this fork uses and the licence of each piece is in [**CREDITS.md**](./CREDITS.md).
+
+---
+
+## What TabSyncTheory adds
+
+The goal is to bring theory into the practice loop, so that learning a song teaches something that carries over to the next one.
+
+- **Widgets you switch on and off, in two layouts.** A row of icons across the top of the song page shows or hides each widget (Chords, Key, Colors, Next Lyric,
+  Chord Shapes, Fretboard, Tab, Lyrics): vivid when on, dimmed when off. Drag them by their title, resize them from the corner. Each song has a **Learn** layout
+  and a **Perform** layout, saved separately, and a widget you switch off returns to where it was when you switch it back on.
+- **Chords.** The chord of every bar with its roman numeral, what is playing now and next, and the whole song as a chart that follows playback.
+  Click a bar to jump there. Chords outside the key are marked. A *Simplify* option folds `Dsus4`/`D`-style decoration into one chord.
+- **Chord names above the tab.** Written above the tab staff as in standard notation (numerals optional).
+- **Key, over time.** The current key with its scale degrees, and a list of key sections, so songs that **modulate** are shown honestly. A change between
+  relative major and minor (same notes) is tagged and is not called a modulation. An optional **cross-check** consults the bass, keys and rhythm parts when a
+  stretch (a solo, say) leaves the key unclear.
+- **Colours with meaning.** The tab staff is coloured by each note's **role in the chord** (root, 3rd, 5th, 7th…) and the note-name staff by its **degree in the key**,
+  using the same seven colours. On the home chord they agree note for note; on every other chord they differ, which is the lesson. A small **♭ or ♯** marks altered tones
+  (a minor 3rd, a flat 7th). The *Colors* widget is the legend and lets you choose the scheme for each staff.
+- **A note-name staff.** An optional second tab staff directly under the tab that shows the **note** (D, F♯, B♭) where the tab shows the fret number, spelled
+  for the key, so you always know what you are playing. I could not find another tab or notation program that offers this, so it is built by a small, checked patch to alphaTab at build time (see [docs/THEORY.md](./docs/THEORY.md)).
+- **Chord Shapes.** A scrolling "highway" showing the current and coming chords, each as an ordinary chord chart *and* as **shell voicings** on three
+  adjacent strings (root position, 1st and 2nd inversion; D-G-B by default, shiftable up or down), with the role of each note colour-coded and written
+  beneath. Generic voicings for the chord, since the tab already shows how the song plays it.
+- **Fretboard.** The whole 24-fret neck in the song's key, every note a dot coloured by scale degree (the same colours as everywhere else), showing the **degree**, the
+  **note name**, or **both**. A faint overlay marks the five **CAGED** shapes of the key (see below). The notes the selected track is playing right now are enlarged and lit while the rest dim, so you see the shape of what you are
+  hearing against the scale. It uses the track's own tuning.
+- **Sync accuracy.** The audio sync engine (TabSync's, unchanged) already measures how well the tab's notes line up with the recording. That score is now saved with the
+  sync and shown as a small *Sync good / fair / low* badge beside the Audio button, in the audio list and on the audio settings page. A sync set by hand shows no badge,
+  because there is no measurement to report.
+- **Lyrics.** Time-synced lyrics are fetched automatically, highlighted as the song plays (click a line to jump there, nudge the timing if it runs early or late), plus a
+  large **Next Lyric** view that shows just the current and next line, for performing.
+
+How these work, and where they are likely to be wrong, is written up in [**docs/THEORY.md**](./docs/THEORY.md). It is all heuristic: it reads a transcription, so it shows
+its confidence and trusts your ear over its own.
 
 ---
 
 ## Screenshots
+
+**The song page** — Learn and Perform layouts and the widget icons across the top; Chords, Key and Colors tiled beneath. (The Learn layout, with the default arrangement.)
+
+![Layouts, widget icons, Chords, Key and Colors](docs/screenshots/widgets-top.png)
+
+**Next Lyric, Chord Shapes and Fretboard** — the line being sung, the current and coming chords as chord charts and shell voicings, and the notes being played against the key.
+
+![Next Lyric, Chord Shapes and Fretboard](docs/screenshots/widgets-performance.png)
+
+**The fretboard, showing degree and note together** — playing notes enlarged and lit, the rest of the key dimmed behind them.
+
+![Fretboard showing degrees and note names](docs/screenshots/fretboard.png)
+
+**Tab with chord names, note-name staff and role colours** — chord names above the staff, the note-name staff underneath, notes coloured by their role in the chord, and the synced lyrics beside it.
+
+![Tab with chord names, a note-name staff and colours, plus lyrics](docs/screenshots/tab-and-lyrics.png)
+
+*The lyrics are blurred in these images on purpose: this repository does not contain or distribute any lyrics, and the app fetches them for you at runtime.*
+
+These two are from TabSync and still show the app as it was; they are kept because the player and library are largely unchanged.
 
 **Your library** — grouped by tuning, then artist, with tuning filters and a collapsible quick-access panel.
 
@@ -30,7 +97,7 @@ audio acquisition, and a Guitar Pro exporter.
 Tabs from Songsterr don't line up with the audio: the tab's BPM is rounded, so the recording drifts out of sync "bar by bar" — and fixing that by hand in Guitar Pro (dragging an audio track,
 eyeballing drum spikes) is tedious. TabSync automates the whole loop.
 
-## What TabSync adds (on top of It's MyTabs)
+## What TabSync added (all of this is Sarjeel's work)
 
 - **Import from Songsterr** — paste a Songsterr URL; it fetches the per-track revision data and converts it to a tab (multi-track, drums, tempo map, sections, tunings).
 - **Audio search + download, split by source** — search **Spotify** and **YouTube** side by side and download whichever you pick.
@@ -44,9 +111,9 @@ eyeballing drum spikes) is tedious. TabSync automates the whole loop.
 - **Practice mode** — slow the audio + tab down together, loop a highlighted section with a count-in on each loop, and a **progressive speed builder** (e.g. start 50%, +5% every loop, up to a max).
 - **Validation harness** — a per-bar residual report + waveform overlay image to see exactly how well a sync locks.
 
-## What it inherits from It's MyTabs
+## What it inherits from It's MyTabs (Louis Lam's work)
 
-Everything below is louislam's original work, kept intact:
+Everything below is Louis Lam's original work, kept intact:
 
 - Renders and plays **.gp, .gpx, .gp3–.gp5, .musicxml, .capx** tabs (via alphaTab)
 - **MIDI synth** playback with per-track **mute / solo / volume**
@@ -65,6 +132,7 @@ Everything below is louislam's original work, kept intact:
 | YouTube audio              | **`yt-dlp`** + **`ffmpeg`**                                                                                                                                           |
 | Spotify audio              | **`spotdl`** (`pip install spotdl`) + `python` on PATH                                                                                                                |
 | Auto-sync engine           | **Python 3.10+** with the worker's deps — run `deno task setup-sync` to create `sync/worker/.venv` and install `librosa`, `numpy`, `scipy`, `soundfile`, `matplotlib` |
+| Lyrics                     | **`syncedlyrics`**, which `pip install spotdl` brings in. Install it into the worker venv (see below)                                                                |
 | Stem separation (optional) | Demucs ONNX model (downloaded on demand)                                                                                                                              |
 
 ## Quick start (Windows)
@@ -96,6 +164,24 @@ Then open http://localhost:47777.
 >
 > **Tool auto-detection:** `yt-dlp`, `ffmpeg`, `python`, and `spotdl` are located automatically even when they are not on `PATH` (per-user Python `Scripts`, winget links, scoop shims, bundled ffmpeg,
 > …). Override any of them with the `YTDLP_PATH`, `FFMPEG_PATH`, `PYTHON_PATH`, or `SPOTDL_PATH` environment variables.
+
+### macOS and Linux
+
+`start.bat` is Windows-only, but the app itself is not. From the repo root:
+
+```bash
+deno task setup          # install dependencies and build the frontend
+deno task setup-sync     # create the Python worker's venv (once)
+
+# Spotify search/download and lyrics need spotdl (it brings in syncedlyrics) in that venv
+sync/worker/.venv/bin/pip install spotdl
+
+# Point the app at the venv, then run
+PYTHON_PATH=$PWD/sync/worker/.venv/bin/python SPOTDL_PATH=$PWD/sync/worker/.venv/bin/spotdl deno task start
+```
+
+`yt-dlp` and `ffmpeg` can come from your package manager (for example `brew install yt-dlp ffmpeg` on a Mac). Rebuild the frontend (`deno task build-frontend`) and restart after
+changing the interface.
 
 ### Desktop app (`TabSync.exe`)
 
@@ -145,7 +231,9 @@ data/
 ├─ tabs/<id>/            one folder per song (id = the number in /tab/<id>)
 │  ├─ tab.gp             the tab
 │  ├─ <name>.mp3         the audio (and separated stems *.{bass,guitar,drums}.ogg)
-│  └─ config.json        title, artist, audio list + sync points
+│  ├─ config.json        title, artist, audio list + sync points
+│  ├─ lyrics.json        the lyrics found for the song, and your timing offset
+│  └─ layout.json        where this song's widgets sit
 ├─ config.db             app database (users/sessions)
 └─ config.json           app auth secret
 ```
@@ -170,26 +258,67 @@ Design notes:
 - Per-bar drift is bounded to ±½ beat (and ≤ 600 ms) per window.
 - The engine returns diagnostics (`heldOutHitRate`, `driftRangeMs`, `detectedPeaks`, …) so a sync can be audited.
 
+(The tab-to-audio sync engine is TabSync's work. A fuller write-up of it is in [SYNC_ENGINE.md](./SYNC_ENGINE.md).)
+
+## Development
+
+```bash
+deno task setup          # install and build
+deno task dev            # hot-reloading development server
+```
+
+The theory code is plain TypeScript with no browser or alphaTab dependency, and is tested:
+
+```bash
+cd frontend
+deno test --no-check src/theory
+```
+
+(The repository's root `deno test` deliberately skips `frontend/`.)
+
 ## Project layout
 
 ```
-backend/            Deno/Hono server
-  songsterr/        Songsterr → alphaTab → .gp importer (ported from songsterr-downloader)
-  audio-import.ts   YouTube (yt-dlp) + Spotify (spotdl) search/download
-  sync/auto-sync.ts orchestrates the Python sync worker
-  export-gp.ts      unified .gp export (audio + sync points)
-sync/worker/        Python: analyze.py (sync engine), validate.py (harness), spotify_search.py
-frontend/           Vue 3 + alphaTab UI (It's MyTabs)
+backend/                Deno/Hono server (It's MyTabs)
+  songsterr/            Songsterr → alphaTab → .gp importer (TabSync, ported from songsterr-downloader)
+  audio-import.ts       YouTube (yt-dlp) + Spotify (spotdl) search/download (TabSync)
+  sync/auto-sync.ts     orchestrates the Python sync worker (TabSync)
+  export-gp.ts          unified .gp export, audio + sync points (TabSync)
+  lyrics.ts             finding and storing synced lyrics (TabSyncTheory)
+  layout.ts             each song's widget layout (TabSyncTheory)
+sync/worker/            Python: analyze.py (sync engine), validate.py (harness), spotify_search.py (TabSync); fetch_lyrics.py (TabSyncTheory)
+frontend/               Vue 3 + alphaTab UI (It's MyTabs)
+  src/theory/           key, chord, role and chord-shape analysis, with tests (TabSyncTheory)
+  src/widgets/          the widget registry and default layout (TabSyncTheory)
+  src/components/       the widgets: Chords, Key, Colors, Chord Shapes, Next Lyric, Lyrics, the switch bar (TabSyncTheory)
+  vite-plugin-tab-note-names.ts   the build-time alphaTab patch for the note-name staff (TabSyncTheory)
+docs/THEORY.md          how the theory features work
+CREDITS.md              everyone and everything this builds on
 ```
 
 ## Credits
 
-- **[It's MyTabs](https://github.com/louislam/its-mytabs)** by **louislam** — the original project this forks (MIT). The app, player, UI, synth, and separation are his.
-- **[alphaTab](https://github.com/CoderLine/alphaTab)** by Daniel Kuschny — tab rendering/parsing; also the `.gp` writer and backing-track/sync-point model used by the export.
-- **[songsterr-downloader](https://github.com/Metaphysics0/songsterr-downloader)** by Metaphysics0 — the Songsterr → alphaTab conversion the importer is ported from (MIT).
-- **[spotdl](https://github.com/spotdl/spotify-downloader)**, **[yt-dlp](https://github.com/yt-dlp/yt-dlp)**, **[ffmpeg](https://ffmpeg.org/)**, **[librosa](https://librosa.org/)**, and
-  **[Demucs / HTDemucs](https://github.com/facebookresearch/demucs)** power the audio side.
+TabSyncTheory stands on:
+
+- **[alphaTab](https://github.com/CoderLine/alphaTab)** by Daniel Kuschny and contributors: tab rendering, parsing, playback and the Guitar Pro writer. *(MPL-2.0)*
+- **[It's MyTabs](https://github.com/louislam/its-mytabs)** by **Louis Lam**: the application, player, interface, synth and stem separation. *(MIT)*
+- **[TabSync](https://github.com/sarjeelbzaman-beep/TabSync)** by **Sarjeel**: the Songsterr importer, audio acquisition, sync engine, Guitar Pro export and practice tools. *(MIT)*
+- **[songsterr-downloader](https://github.com/Metaphysics0/songsterr-downloader)** by Metaphysics0: the Songsterr → alphaTab conversion the importer is ported from. *(MIT)*
+- **[grid-layout-plus](https://github.com/qmhc/grid-layout-plus)** (qmhc) for the widget grid, **[syncedlyrics](https://github.com/rtcq/syncedlyrics)** (Momo) and
+  **[LRCLIB](https://lrclib.net)** for synced lyrics, and **Krumhansl and Kessler** (1982) for the key profiles. The idea of note names in place of fret
+  numbers is Gary Willis's ("Alpha Tab").
+- **[spotdl](https://github.com/spotDL/spotify-downloader)**, **[yt-dlp](https://github.com/yt-dlp/yt-dlp)**, **[FFmpeg](https://ffmpeg.org/)**,
+  **[librosa](https://librosa.org/)** and **[Demucs / HTDemucs](https://github.com/facebookresearch/demucs)** power the audio side.
+
+The complete list, with authors and licences, is in [**CREDITS.md**](./CREDITS.md). Thank you to all of them.
+
+## Please note
+
+TabSyncTheory is an independent hobby project and is **not affiliated with** Songsterr, Spotify, YouTube, Guitar Pro or any other service it works with. Songs, tabs, recordings and
+lyrics belong to their artists and rights holders; **this repository contains none of them.** They are fetched on your own machine, kept in your local `data/` folder, and are meant for
+your own practice. Please respect the terms of those services and the people who made the music.
 
 ## License
 
-This project inherits the **MIT License** from _It's MyTabs_. See [LICENSE](./LICENSE).
+This project is released under the **MIT License**, inherited from _It's MyTabs_ (the copyright notice in [LICENSE](./LICENSE) is kept as the licence requires).
+TabSync and this fork are likewise MIT. Third-party components keep their own licences. Notably, alphaTab is MPL-2.0; see [CREDITS.md](./CREDITS.md).

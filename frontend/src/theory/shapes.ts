@@ -315,6 +315,17 @@ export function shellVoicings(chord: ChordSymbol, open: number[] = STANDARD_TUNI
     return out;
 }
 
+/** How far up the neck a voicing sits: its lowest fretted fret, or 0 when every note is an open string. */
+export function shellPosition(v: ShellVoicing): number {
+    const fretted = v.voices.map((x) => x.fret).filter((f) => f > 0);
+    return fretted.length ? Math.min(...fretted) : 0;
+}
+
+/** Voicings from the nut up the neck. Ones at the same place keep root, 1st, 2nd inversion order. */
+export function byPosition(voicings: ShellVoicing[]): ShellVoicing[] {
+    return [...voicings].sort((a, b) => shellPosition(a) - shellPosition(b) || a.inversion - b.inversion);
+}
+
 /** Names of the strings in a set, lowest first: "D G B". */
 export function stringSetName(open: number[], lowestString: number, names: string[]): string {
     return [0, 1, 2].map((i) => names[mod12(open[lowestString + i])]).join(" ");

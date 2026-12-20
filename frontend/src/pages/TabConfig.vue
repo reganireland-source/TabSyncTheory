@@ -5,12 +5,13 @@ import { notify } from "../notify.js";
 import Vue3Dropzone from "@jaxtheprime/vue3-dropzone";
 import { supportedAudioFormatCommaString, supportedFormatCommaString } from "../../../backend/common.js";
 import SyncOptions from "../components/SyncOptions.vue";
+import SyncBadge from "../components/SyncBadge.vue";
 import { FontAwesomeIcon } from "../icon.ts";
 
 const alphaTab = await import("@coderline/alphatab");
 
 export default defineComponent({
-    components: { SyncOptions, Vue3Dropzone, FontAwesomeIcon },
+    components: { SyncOptions, SyncBadge, Vue3Dropzone, FontAwesomeIcon },
     data() {
         return {
             tabID: -1,
@@ -1035,6 +1036,7 @@ export default defineComponent({
                             </div>
 
                             <a :href="getAudioURL(tabID, audio.filename)" target="_blank">{{ audio.filename }}</a>
+                            <SyncBadge class="ms-2" :accuracy="audio.syncAccuracy" />
                         </div>
                         <div class="info">
                             <SyncOptions

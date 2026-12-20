@@ -3,6 +3,7 @@ import { getTab, getTabFilePath, updateAudio } from "../tab.ts";
 import { dataDir, getSourceDir, getWorkerScriptDir, tabDir } from "../util.ts";
 import { extractTimeline } from "../songsterr/timeline.ts";
 import { resolvePython } from "../tools.ts";
+import { SyncAccuracySchema } from "../zod.ts";
 
 interface SyncPointResult {
     bar: number;
@@ -146,10 +147,15 @@ export async function autoSyncAudio(
     const useSimple = result.syncMethod === "simple" && typeof result.simpleSync === "number";
     const advancedSync = useSimple ? "" : toAdvancedSync(result.syncPoints);
 
+    // Remember how sure the engine was, so it can be shown beside the audio later. Anything but a known level is
+    // left out rather than guessed.
+    const syncAccuracy = SyncAccuracySchema.safeParse({ level: result.confidenceLevel, z: result.confidenceZ }).data;
+
     await updateAudio(tab, filename, {
         syncMethod: useSimple ? "simple" : "advanced",
         simpleSync: useSimple ? result.simpleSync! : 0,
         advancedSync,
+        syncAccuracy,
     });
 
     return {

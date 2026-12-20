@@ -26,10 +26,15 @@ import KeyWidget from "../components/KeyWidget.vue";
 import ChordWidget from "../components/ChordWidget.vue";
 import LegendWidget from "../components/LegendWidget.vue";
 import ChordShapeWidget from "../components/ChordShapeWidget.vue";
+import WidgetBar from "../components/WidgetBar.vue";
+import IconToggle from "../components/IconToggle.vue";
+import FretboardWidget from "../components/FretboardWidget.vue";
+import SyncBadge from "../components/SyncBadge.vue";
+import NextLyricWidget from "../components/NextLyricWidget.vue";
 import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
 import { NOTE_NAMES_PROFILE_OFFSET } from "../note-names.ts";
-import { defaultLayout, getWidgetDef, newLayoutItem, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
+import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
 const alphaTab = await import("@coderline/alphatab");
 const { ScrollMode, StaveProfile } = alphaTab;
@@ -59,7 +64,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -112,10 +117,20 @@ export default defineComponent({
             // Chord Shapes: the lowest of the three strings the shell voicings use (2 = D-G-B), and whether
             // the shapes follow the song's tuning or standard tuning
             shapeStrings: 2,
+            // What the fretboard's dots say: "degree", "note" or "both"
+            // Whether the fretboard shows the CAGED shapes
+            fretCaged: localStorage.getItem("fretCaged") !== "off",
+            fretLabels: ["degree", "note", "both"].includes(localStorage.getItem("fretLabels")) ? localStorage.getItem("fretLabels") : "degree",
             shapeTuning: "standard",
+            // How the three shell shapes are ordered: "fret" (lowest first) or "inversion"
+            shapeOrder: "fret",
             // Widget positions for this song; empty until loaded
             layout: [],
+            // Widgets switched off, with where they were, so switching one back on puts it there
+            hiddenItems: [],
             hasSavedLayout: false,
+            // Which of the song's two layouts is showing: "learn" or "perform". Remembered between visits.
+            layoutMode: localStorage.getItem("layoutMode") === "perform" ? "perform" : "learn",
             scrollMode: ScrollMode.Continuous,
             keySignature: "",
             playbackRange: null,
@@ -168,9 +183,46 @@ export default defineComponent({
             return tuning && tuning.length === 6 ? [...tuning].reverse() : null;
         },
 
-        // Closeable widgets that are not currently on the page
-        hiddenWidgets() {
-            return widgetDefs.filter((def) => def.removable && !this.layout.some((item) => item.i === def.id));
+        // Open strings of the track on screen as MIDI notes, lowest first, for any number of strings; null with no strings
+        trackTuning() {
+            void this.selectedTrack;
+            void this.analysis;
+            const tuning = this.api?.score?.tracks[this.selectedTrack]?.staves[0]?.tuning;
+            return tuning?.length ? [...tuning].reverse() : null;
+        },
+
+        // The fretted notes of the track on screen that are sounding at the playback position
+        playingFrets() {
+            void this.analysis;
+            const staff = this.api?.score?.tracks[this.selectedTrack]?.staves[0];
+            const bar = staff?.bars[this.playPos.bar];
+            if (!bar || !staff.tuning?.length) {
+                return [];
+            }
+            const out = [];
+            for (const voice of bar.voices) {
+                for (const beat of voice.beats) {
+                    if (beat.isRest || this.playPos.tick < beat.playbackStart || this.playPos.tick >= beat.playbackStart + beat.playbackDuration) {
+                        continue;
+                    }
+                    for (const note of beat.notes) {
+                        if (note.isStringed) {
+                            // alphaTab counts strings from 1 = the lowest; the capo sits under the fret numbers shown
+                            out.push({ string: note.string - 1, fret: note.fret + (staff.capo || 0) });
+                        }
+                    }
+                }
+            }
+            return out;
+        },
+
+        // How well the auto-sync did for the recording now playing, when it measured that
+        currentSyncAccuracy() {
+            if (!this.currentAudio.startsWith("audio-")) {
+                return null;
+            }
+            const filename = this.currentAudio.substring(6);
+            return this.audioList.find((a) => a.filename === filename)?.syncAccuracy ?? null;
         },
 
         animatedCursor() {
@@ -439,6 +491,9 @@ export default defineComponent({
             this.chordNumeralsOnTab = this.getConfig("chordNumeralsOnTab", false);
             this.shapeTuning = this.getConfig("shapeTuning", "standard");
             try {
+                if (localStorage.getItem("shapeOrder") === "inversion") {
+                    this.shapeOrder = "inversion";
+                }
                 const strings = Number(localStorage.getItem("shapeStrings"));
                 if (Number.isInteger(strings) && strings >= 0 && strings <= 3 && localStorage.getItem("shapeStrings") !== null) {
                     this.shapeStrings = strings;
@@ -1055,7 +1110,14 @@ export default defineComponent({
                 // the widgets that follow along are not held up by a part that rests for a bar.
                 this.api.playedBeatChanged.on((beat) => {
                     const bar = beat.voice.bar.index;
-                    this.playPos = { bar, tick: this.tickInBar(bar, this.lastPlayerTick) ?? beat.playbackStart };
+                    // While playing, the player's own position is the only reliable clock for how far into the bar we
+                    // are: a beat event can name a note that has not been reached yet, and using its offset made the
+                    // widgets leap ahead for a frame. So take the player's tick, or the start of the bar until it
+                    // reports one. When not playing (the cursor was moved by clicking the score) the beat is the answer.
+                    const playing = this.api.playerState === 1;
+                    const fromPlayer = this.tickInBar(bar, this.lastPlayerTick);
+                    const tick = playing ? (fromPlayer ?? (bar === this.playPos.bar ? this.playPos.tick : 0)) : beat.playbackStart;
+                    this.playPos = { bar, tick };
                 });
 
                 this.api.playerPositionChanged.on((e) => {
@@ -1478,6 +1540,20 @@ export default defineComponent({
             this.refreshColors();
         },
 
+        setFretCaged(value) {
+            this.fretCaged = value;
+            try {
+                localStorage.setItem("fretCaged", value ? "on" : "off");
+            } catch { /* the choice just isn't remembered */ }
+        },
+
+        setFretLabels(value) {
+            this.fretLabels = value;
+            try {
+                localStorage.setItem("fretLabels", value);
+            } catch { /* the choice just isn't remembered */ }
+        },
+
         toggleChordsOnTab() {
             this.chordsOnTab = !this.chordsOnTab;
             this.setConfig("chordsOnTab", this.chordsOnTab);
@@ -1576,52 +1652,94 @@ export default defineComponent({
         async loadLayout() {
             let saved = null;
             try {
-                const res = await fetch(baseURL + `/api/tab/${this.tabID}/layout`, { credentials: "include" });
+                const res = await fetch(baseURL + `/api/tab/${this.tabID}/layout?mode=${this.layoutMode}`, { credentials: "include" });
                 const data = await res.json();
                 saved = data.ok ? data.layout : null;
             } catch (e) {
                 console.error("[layout] load failed, using default:", e);
             }
             this.hasSavedLayout = !!saved;
+            this.hiddenItems = (saved?.hidden ?? []).map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h }));
             this.layout = saved
-                ? sanitizeLayout(saved.widgets.map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h })))
-                : defaultLayout();
+                ? sanitizeLayout(saved.widgets.map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h })), this.layoutMode)
+                : defaultLayout(this.layoutMode);
+        },
+
+        // Switch between the learn and perform layouts. Anything not yet saved is saved to the layout it was made in first.
+        async setLayoutMode(mode) {
+            if (mode === this.layoutMode) {
+                return;
+            }
+            if (this.layoutSaveTimer) {
+                window.clearTimeout(this.layoutSaveTimer);
+                this.layoutSaveTimer = null;
+                await this.postLayout();
+            }
+            this.layoutMode = mode;
+            try {
+                localStorage.setItem("layoutMode", mode);
+            } catch { /* private window: the choice just isn't remembered */ }
+            await this.loadLayout();
+        },
+
+        async postLayout() {
+            const widgets = this.layout.map(({ i, x, y, w, h }) => ({ id: i, x, y, w, h }));
+            const hidden = this.hiddenItems.map(({ i, x, y, w, h }) => ({ id: i, x, y, w, h }));
+            try {
+                await fetch(baseURL + `/api/tab/${this.tabID}/layout?mode=${this.layoutMode}`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ widgets, hidden }),
+                });
+                this.hasSavedLayout = true;
+            } catch (e) {
+                console.error("[layout] save failed:", e);
+            }
         },
 
         // Called after the user moves, resizes, adds or removes a widget
         saveLayout() {
             window.clearTimeout(this.layoutSaveTimer);
-            this.layoutSaveTimer = window.setTimeout(async () => {
-                const widgets = this.layout.map(({ i, x, y, w, h }) => ({ id: i, x, y, w, h }));
-                try {
-                    await fetch(baseURL + `/api/tab/${this.tabID}/layout`, {
-                        method: "POST",
-                        credentials: "include",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ widgets }),
-                    });
-                    this.hasSavedLayout = true;
-                } catch (e) {
-                    console.error("[layout] save failed:", e);
-                }
+            this.layoutSaveTimer = window.setTimeout(() => {
+                this.layoutSaveTimer = null;
+                this.postLayout();
             }, 500);
         },
 
         addWidget(id) {
-            this.layout = [...this.layout, newLayoutItem(getWidgetDef(id), this.layout)];
+            const before = this.hiddenItems.find((item) => item.i === id);
+            this.hiddenItems = this.hiddenItems.filter((item) => item.i !== id);
+            // Back where it was, with the widgets that filled its gap pushed down again; a new one goes in the first free spot
+            this.layout = before ? placeAndPush({ ...before }, this.layout) : [...this.layout, newLayoutItem(getWidgetDef(id), this.layout)];
             this.saveLayout();
         },
 
+        // The switch bar: on shows the widget, off removes it from the page
+        toggleWidget(id) {
+            if (this.layout.some((item) => item.i === id)) {
+                this.removeWidget(id);
+            } else {
+                this.addWidget(id);
+            }
+        },
+
         removeWidget(id) {
+            const item = this.layout.find((it) => it.i === id);
+            if (item) {
+                this.hiddenItems = [...this.hiddenItems.filter((it) => it.i !== id), { i: id, x: item.x, y: item.y, w: item.w, h: item.h }];
+            }
             this.layout = this.layout.filter((item) => item.i !== id);
             this.saveLayout();
         },
 
         async resetLayout() {
             window.clearTimeout(this.layoutSaveTimer);
-            await fetch(baseURL + `/api/tab/${this.tabID}/layout`, { method: "DELETE", credentials: "include" });
+            this.layoutSaveTimer = null;
+            await fetch(baseURL + `/api/tab/${this.tabID}/layout?mode=${this.layoutMode}`, { method: "DELETE", credentials: "include" });
             this.hasSavedLayout = false;
-            this.layout = defaultLayout();
+            this.hiddenItems = [];
+            this.layout = defaultLayout(this.layoutMode);
         },
 
         // Jump the recording (and so the tab cursor) to a time in seconds
@@ -2057,6 +2175,15 @@ export default defineComponent({
             }
         },
 
+        setShapeOrder(value) {
+            this.shapeOrder = value;
+            try {
+                localStorage.setItem("shapeOrder", value);
+            } catch (e) {
+                // not remembered, still applied
+            }
+        },
+
         setShapeTuning(value) {
             this.shapeTuning = value;
             this.setConfig("shapeTuning", value);
@@ -2069,10 +2196,37 @@ export default defineComponent({
             this.refreshColors();
         },
 
-        // Move playback to a linear tick (the start of a bar or chord)
+        /**
+         * Move the song position to a linear tick (the start of a bar or a chord). This is the one place every widget
+         * goes through to move the position: the player seeks, the tab scrolls to the bar, and the widgets that follow
+         * along are told at once instead of waiting for the player to report back (it only does so while playing).
+         */
         seekToTick(tick) {
-            if (this.api) {
-                this.api.tickPosition = tick;
+            const masterBars = this.api?.score?.masterBars;
+            if (!masterBars?.length) {
+                return;
+            }
+            let bar = masterBars.findIndex((mb) => tick >= mb.start && tick < mb.start + mb.calculateDuration());
+            if (bar < 0) {
+                bar = tick < 0 ? 0 : masterBars.length - 1;
+            }
+            const masterBar = masterBars[bar];
+            const offset = Math.max(0, Math.min(masterBar.calculateDuration() - 1, tick - masterBar.start));
+            // The player counts ticks its own way (alphaTab's lookup); for the first time through a bar it is the same
+            const playerStart = this.api._tickCache?.getMasterBarStart?.(masterBar) ?? masterBar.start;
+
+            this.lastPlayerTick = playerStart + offset;
+            this.playPos = { bar, tick: offset };
+            this.api.tickPosition = playerStart + offset;
+            this.scrollTabToBar(bar);
+        },
+
+        // Bring a bar into view in the Tab widget
+        scrollTabToBar(bar) {
+            const bounds = this.api?.renderer?.boundsLookup?.findMasterBarByIndex?.(bar);
+            const box = this.$refs.tabScroll;
+            if (bounds && box) {
+                box.scrollTo({ top: Math.max(0, bounds.realBounds.y - 70), behavior: "smooth" });
             }
         },
 
@@ -2345,10 +2499,18 @@ export default defineComponent({
         <div class="key-signature badge bg-secondary" v-if="keySignature && setting.showKeySignature">
             {{ keySignature }}
         </div>
-        <div class="layout-bar">
-            <button v-for="def in hiddenWidgets" :key="def.id" @click="addWidget(def.id)">+ {{ def.title }}</button>
-            <button v-if="hasSavedLayout" @click="resetLayout()">Reset layout</button>
-        </div>
+        <WidgetBar
+            :active="layout.map((item) => item.i)"
+            :mode="layoutMode"
+            :can-reset="hasSavedLayout"
+            :chords-on-tab="chordsOnTab"
+            :note-names="noteNames"
+            @toggle-chords-on-tab="toggleChordsOnTab()"
+            @toggle-note-names="toggleNoteNames()"
+            @update:mode="setLayoutMode"
+            @toggle="toggleWidget"
+            @reset="resetLayout()"
+        />
 
         <WidgetGrid
             v-if="layout.length > 0"
@@ -2358,8 +2520,15 @@ export default defineComponent({
             @remove="removeWidget"
         >
             <template #tab>
-                <div class="tab-scroll" ref="tabScroll">
-                    <div ref="bassTabContainer" v-pre></div>
+                <div class="tab-widget">
+                    <!-- Options that change what the tab shows live here, not in the playback toolbar -->
+                    <div class="tab-options">
+                        <IconToggle name="chordNames" :on="chordsOnTab" title="Chord names above the tab staff" @click="toggleChordsOnTab()" />
+                        <IconToggle name="noteNames" :on="noteNames" title="Note names on a staff under the tab" @click="toggleNoteNames()" />
+                    </div>
+                    <div class="tab-scroll" ref="tabScroll">
+                        <div ref="bassTabContainer" v-pre></div>
+                    </div>
                 </div>
             </template>
             <template #key>
@@ -2380,6 +2549,21 @@ export default defineComponent({
                     @seek="seekToTick"
                 />
             </template>
+            <template #nextLyric>
+                <NextLyricWidget :tab-id="String(tabID)" :time='currentAudio.startsWith("audio-") ? mediaTime : null' />
+            </template>
+            <template #fretboard>
+                <FretboardWidget
+                    :analysis="analysis"
+                    :position="playPos"
+                    :tuning="trackTuning"
+                    :playing="playingFrets"
+                    :labels="fretLabels"
+                    :caged="fretCaged"
+                    @update:labels="setFretLabels"
+                    @update:caged="setFretCaged"
+                />
+            </template>
             <template #shapes>
                 <ChordShapeWidget
                     :analysis="analysis"
@@ -2388,7 +2572,9 @@ export default defineComponent({
                     :song-tuning-name="tab.tuning || ''"
                     :tuning-mode="shapeTuning"
                     :string-set="shapeStrings"
+                    :shell-order="shapeOrder"
                     @update:string-set="setShapeStrings"
+                    @update:shell-order="setShapeOrder"
                     @update:tuning-mode="setShapeTuning"
                     @seek="seekToTick"
                 />
@@ -2426,6 +2612,7 @@ export default defineComponent({
                         Audio
                     </div>
                 </div>
+                <SyncBadge :accuracy="currentSyncAccuracy" />
 
                 <button class="btn btn-warning" @click="playFromHighlightedRange()" v-if="playbackRange">
                     <font-awesome-icon :icon='["fas", "play"]' />
@@ -2453,14 +2640,6 @@ export default defineComponent({
                 <button class="btn btn-secondary" @click="metronome()" :class='{ active: enableMetronome, disabled: currentAudio !== "synth" }'>
                     <font-awesome-icon :icon='["fas", "check"]' v-if="enableMetronome" />
                     Metronome
-                </button>
-                <button class="btn btn-secondary" @click="toggleChordsOnTab()" :class="{ active: chordsOnTab }" title="Write the chord names above the tab staff">
-                    <font-awesome-icon :icon='["fas", "check"]' v-if="chordsOnTab" />
-                    Chords
-                </button>
-                <button class="btn btn-secondary" @click="toggleNoteNames()" :class="{ active: noteNames }" title="Show note names under the tab">
-                    <font-awesome-icon :icon='["fas", "check"]' v-if="noteNames" />
-                    Note names
                 </button>
 
                 <div class="select-percentage">
@@ -2513,6 +2692,7 @@ export default defineComponent({
 
                 <div class="audio item" @click="audioFile(audio.filename)" v-for="audio in audioList" :key="audio.filename" :class='{ active: currentAudio === "audio-" + audio.filename }'>
                     <div class="name">{{ audio.filename }}</div>
+                    <SyncBadge :accuracy="audio.syncAccuracy" />
                 </div>
 
                 <!-- No Audio -->
@@ -2613,32 +2793,25 @@ $youtube-height: 200px;
     }
 }
 
-.layout-bar {
+.tab-widget {
     display: flex;
-    justify-content: flex-end;
-    gap: 6px;
-    min-height: 4px;
-    margin-bottom: 4px;
-
-    button {
-        background: none;
-        border: 1px solid rgba(128, 128, 128, 0.4);
-        border-radius: 4px;
-        color: inherit;
-        font-size: 0.75rem;
-        padding: 1px 8px;
-        opacity: 0.7;
-        cursor: pointer;
-
-        &:hover {
-            opacity: 1;
-        }
-    }
+    flex-direction: column;
+    height: 100%;
 }
 
-// The score scrolls here (alphaTab's scrollElement), inside its widget
+.tab-options {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 3px 8px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+// The score scrolls here (alphaTab's scrollElement), below the options, inside its widget
 .tab-scroll {
-    height: 100%;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
 }
 

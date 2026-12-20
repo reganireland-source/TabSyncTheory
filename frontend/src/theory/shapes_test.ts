@@ -1,7 +1,7 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
 import { chordTemplates } from "./chords.ts";
 import { mod12 } from "./pitch.ts";
-import { shellTones, shellVoicings, standardShape, STANDARD_TUNING } from "./shapes.ts";
+import { byPosition, shellPosition, shellTones, shellVoicings, standardShape, STANDARD_TUNING } from "./shapes.ts";
 
 const chord = (root: number, suffix = "") => ({ root, suffix, slashBass: -1 });
 const [C, , D, , E, F, , G, , A, Bb, B] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -66,6 +66,18 @@ Deno.test("shell voicings: the chart starts at the nut only for an open-position
     // B 2nd inversion is 4-4-4: no open string, so the chart is drawn from fret 4 and says so
     assertEquals(shell(chord(B))[2], [4, 4, 4]);
     assertEquals(bases(chord(B))[2], 4);
+});
+
+Deno.test("shell voicings: they can be ordered from the nut up the neck instead of by inversion", () => {
+    // C on D-G-B: root position at 10-9-8, 1st inversion at 2-0-1, 2nd inversion at 5-5-5
+    const voicings = shellVoicings(chord(C));
+    assertEquals(voicings.map((v) => v.inversion), [0, 1, 2]); // inversion order, as generated
+    assertEquals(voicings.map(shellPosition), [8, 1, 5]);
+    assertEquals(byPosition(voicings).map((v) => v.inversion), [1, 2, 0]); // lowest fret first
+    // The original is left alone
+    assertEquals(voicings.map((v) => v.inversion), [0, 1, 2]);
+    // All-open voicings come first (G's 2nd inversion is 0-0-0)
+    assertEquals(byPosition(shellVoicings(chord(G)))[0].inversion, 2);
 });
 
 Deno.test("shell voicings: the three strings can shift up or down", () => {

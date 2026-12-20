@@ -43,7 +43,7 @@ import { applyExactSync, autoApplyBestSource, listSourcesForTab } from "./songst
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
-import { getLayout, LayoutSchema, resetLayout, saveLayout } from "./layout.ts";
+import { getLayout, LayoutSchema, parseLayoutMode, resetLayout, saveLayout } from "./layout.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
 import { getSoundFontPath, listSoundFonts } from "./soundfonts.ts";
 import { setSongsterrCookie } from "./songsterr/cookie.ts";
@@ -407,7 +407,7 @@ export async function main() {
         }
     });
 
-    // Widget layout for a song: `layout` is null while the default is in use.
+    // Widget layout for a song, per mode (?mode=learn|perform): `layout` is null while the default is in use.
     app.get("/api/tab/:id/layout", async (c) => {
         try {
             const id = c.req.param("id");
@@ -418,7 +418,7 @@ export async function main() {
             if (!config.tab.public) {
                 await checkLogin(c);
             }
-            return c.json({ ok: true, layout: await getLayout(id) });
+            return c.json({ ok: true, layout: await getLayout(id, parseLayoutMode(c.req.query("mode"))) });
         } catch (e) {
             return generalError(c, e);
         }
@@ -429,7 +429,7 @@ export async function main() {
             await checkLogin(c);
             const id = c.req.param("id");
             await checkTabExists(id);
-            await saveLayout(id, LayoutSchema.parse(await c.req.json()));
+            await saveLayout(id, LayoutSchema.parse(await c.req.json()), parseLayoutMode(c.req.query("mode")));
             return c.json({ ok: true });
         } catch (e) {
             return generalError(c, e);
@@ -442,7 +442,7 @@ export async function main() {
             await checkLogin(c);
             const id = c.req.param("id");
             await checkTabExists(id);
-            await resetLayout(id);
+            await resetLayout(id, parseLayoutMode(c.req.query("mode")));
             return c.json({ ok: true });
         } catch (e) {
             return generalError(c, e);

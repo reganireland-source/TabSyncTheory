@@ -376,6 +376,40 @@ Deno.test("removeAudio", async () => {
     );
 });
 
+Deno.test("updateAudio keeps the auto-sync accuracy until the sync is changed by hand", async () => {
+    const id = await createTab(new Uint8Array([40, 41, 42]), "gp", "Accuracy Test", "Audio Artist", "accuracy.gp");
+    const tab = await getTab(id);
+    await addAudio(tab, new Uint8Array([1, 2, 3, 4]), "test.mp3");
+
+    // Found by the engine: the accuracy is saved with the sync
+    await updateAudio(tab, "test.mp3", {
+        syncMethod: "simple",
+        simpleSync: 1200,
+        advancedSync: "",
+        syncAccuracy: { level: "good", z: 5.2 },
+    });
+    assertEquals((await getConfigJSON(id))!.audio[0].syncAccuracy, { level: "good", z: 5.2 });
+
+    // Saved again unchanged: the measurement still applies
+    await updateAudio(tab, "test.mp3", { syncMethod: "simple", simpleSync: 1200, advancedSync: "" });
+    assertEquals((await getConfigJSON(id))!.audio[0].syncAccuracy, { level: "good", z: 5.2 });
+
+    // Set by hand: nothing is claimed about how accurate it is
+    await updateAudio(tab, "test.mp3", { syncMethod: "simple", simpleSync: 1300, advancedSync: "" });
+    assertEquals((await getConfigJSON(id))!.audio[0].syncAccuracy, undefined);
+
+    // An invented level is refused
+    await assertRejects(() =>
+        updateAudio(tab, "test.mp3", {
+            syncMethod: "simple",
+            simpleSync: 0,
+            advancedSync: "",
+            // deno-lint-ignore no-explicit-any
+            syncAccuracy: { level: "great", z: 9 } as any,
+        })
+    );
+});
+
 Deno.test("updateAudio", async () => {
     const tabData = new Uint8Array([37, 38, 39]);
     const id = await createTab(tabData, "gp", "Update Audio Test", "Audio Artist", "update_audio.gp");

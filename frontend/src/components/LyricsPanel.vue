@@ -1,6 +1,6 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
-import { baseURL } from "../app.js";
+import { computed, nextTick, ref, watch } from "vue";
+import { loadLyrics, lookUpLyrics, lyricsEntry, setLyricsOffset } from "../lyrics-store.js";
 
 const props = defineProps({
     tabId: { type: String, required: true },
@@ -9,54 +9,22 @@ const props = defineProps({
 });
 const emit = defineEmits(["seek"]);
 
-const lyrics = ref(null);
-const status = ref("loading"); // loading | fetching | ready | error
-const error = ref("");
-const offset = ref(0);
+// The lyrics are shared with the other lyric widgets, so one lookup and one timing offset serve them all
+const entry = computed(() => lyricsEntry(props.tabId));
+const lyrics = computed(() => entry.value.lyrics);
+const status = computed(() => entry.value.status); // loading | fetching | ready | error
+const error = computed(() => entry.value.error);
+// The offset box edits the shared value, so the Next Lyric box follows it at once
+const offset = computed({
+    get: () => entry.value.lyrics?.offset ?? 0,
+    set: (value) => setLyricsOffset(props.tabId, value),
+});
 const body = ref(null);
 // Plain array: ref callbacks run during render, so this must not be reactive.
 const lineEls = [];
 
-async function api(path, init) {
-    const res = await fetch(baseURL + `/api/tab/${props.tabId}/lyrics${path}`, { credentials: "include", ...init });
-    const data = await res.json();
-    if (!data.ok) {
-        throw new Error(data.msg || "Request failed");
-    }
-    return data;
-}
-
-function setLyrics(value) {
-    lyrics.value = value;
-    offset.value = value?.offset ?? 0;
-    status.value = "ready";
-}
-
-async function lookUp() {
-    status.value = "fetching";
-    try {
-        setLyrics((await api("/fetch", { method: "POST" })).lyrics);
-    } catch (e) {
-        error.value = e.message;
-        status.value = "error";
-    }
-}
-
-async function load() {
-    status.value = "loading";
-    try {
-        const { lyrics: stored } = await api("");
-        if (stored) {
-            setLyrics(stored);
-        } else {
-            await lookUp(); // first open: fetch automatically
-        }
-    } catch (e) {
-        error.value = e.message;
-        status.value = "error";
-    }
-}
-watch(() => props.tabId, load, { immediate: true });
+watch(() => props.tabId, (id) => loadLyrics(id), { immediate: true });
+const lookUp = () => lookUpLyrics(props.tabId);
 
 const lines = computed(() => lyrics.value?.lines ?? []);
 const synced = computed(() => lyrics.value?.synced === true);
@@ -109,18 +77,6 @@ function seek(line) {
     }
 }
 
-let saveTimer = 0;
-function onOffsetInput() {
-    window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => {
-        api("/offset", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ offset: Number(offset.value) || 0 }),
-        }).catch((e) => console.error("[lyrics] saving offset failed:", e));
-    }, 400);
-}
-onBeforeUnmount(() => window.clearTimeout(saveTimer));
 </script>
 
 <template>
@@ -152,7 +108,7 @@ onBeforeUnmount(() => window.clearTimeout(saveTimer));
 
             <label v-if="synced" class="offset" title="Shift lyric timing if it runs early or late">
                 Offset
-                <input type="number" step="0.1" v-model.number="offset" @input="onOffsetInput" />
+                <input type="number" step="0.1" v-model.number="offset" />
                 s
             </label>
         </template>

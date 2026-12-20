@@ -3,7 +3,7 @@ import { computed, ref, watch } from "vue";
 import { barSegments } from "../theory/analyze.ts";
 import { pcName } from "../theory/pitch.ts";
 import { DEGREE_COLORS, OUTSIDE_COLOR } from "../theory/roles.ts";
-import { shellVoicings, standardShape, STANDARD_TUNING, stringSetName } from "../theory/shapes.ts";
+import { byPosition, shellVoicings, standardShape, STANDARD_TUNING, stringSetName } from "../theory/shapes.ts";
 import ChordDiagram from "./ChordDiagram.vue";
 
 const props = defineProps({
@@ -17,15 +17,18 @@ const props = defineProps({
     tuningMode: { type: String, default: "standard" },
     // The lowest of the three strings the shell voicings use: 2 = D-G-B
     stringSet: { type: Number, default: 2 },
+    // How the three shell shapes are ordered: "fret" (nearest the nut first) or "inversion" (root, 1st, 2nd)
+    shellOrder: { type: String, default: "fret" },
 });
-const emit = defineEmits(["seek", "update:stringSet", "update:tuningMode"]);
+const emit = defineEmits(["seek", "update:stringSet", "update:tuningMode", "update:shellOrder"]);
 
 const CARD_W = 476;
-const REPEAT_W = 60;
 const REST_W = 76;
 const GAP = 10;
-const NOW_PAD = 16; // where the current bar sits, from the left edge
-const AHEAD = 7; // bars after the current one that are drawn
+const PX_PER_BEAT = CARD_W / 4; // a chord held longer than a bar of four stays proportionally wider
+const NOW_PAD = 16; // where the current position sits, from the left edge
+const BEHIND = 1;
+const AHEAD = 5; // cards drawn ahead; each is at least CARD_W wide, which is more than a wide widget shows
 
 const open = computed(() => (props.tuningMode === "song" && props.songTuning ? props.songTuning : STANDARD_TUNING));
 const songIsStandard = computed(() => !props.songTuning || props.songTuning.every((p, i) => p === STANDARD_TUNING[i]));
@@ -68,76 +71,150 @@ function beatLabel(at) {
     return `${whole}${frac > 0.7 ? "¾" : frac > 0.4 ? "½" : frac > 0.2 ? "¼" : ""}`;
 }
 
-const currentBar = computed(() => props.position.bar);
+// ---- The whole song as one strip --------------------------------------------------------------------
+// Every chord is a card, laid out once with a fixed position. A chord that holds for several bars is one wide
+// card ("held open") rather than a row of repeats, so nothing is rebuilt as a bar line passes: the strip just
+// slides, and the only thing that changes is how far.
 
-// The strip is re-based whenever the bar changes (the new current bar becomes position 0 and the offset resets).
-// Both happen at once so the content doesn't move, but only if the offset jumps too: animating that reset would
-// make everything slide back and forth. So the glide is switched off for the frame that re-bases.
-const glide = ref(true);
-watch(currentBar, () => {
-    glide.value = false;
-    requestAnimationFrame(() => requestAnimationFrame(() => (glide.value = true)));
+const bars = computed(() => props.analysis?.bars ?? []);
+
+function barIndexAt(tick) {
+    const list = bars.value;
+    let lo = 0;
+    let hi = list.length - 1;
+    let found = 0;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].start <= tick) {
+            found = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return found;
+}
+
+const cards = computed(() => {
+    if (!props.analysis || bars.value.length === 0) {
+        return [];
+    }
+    // Where each chord begins. A chord carried over from the bar before is not a new card: the card that began it is still open.
+    const starts = [];
+    for (const bar of bars.value) {
+        for (const seg of barSegments(props.analysis, bar, true)) {
+            if (!seg.continued) {
+                starts.push({ seg, tick: bar.start + (seg.at - 1) * bar.ticksPerBeat, bar: bar.index });
+            }
+        }
+    }
+    const last = bars.value[bars.value.length - 1];
+    const songEnd = last.start + last.ticks;
+    let x = 0;
+    return starts.map((s, i) => {
+        const endTick = i + 1 < starts.length ? starts[i + 1].tick : songEnd;
+        const beats = (endTick - s.tick) / bars.value[s.bar].ticksPerBeat;
+        const isChord = !!s.seg.region.chord;
+        const width = isChord ? Math.max(CARD_W, beats * PX_PER_BEAT) : REST_W;
+        const card = { key: s.tick, kind: isChord ? "chord" : "rest", seg: s.seg, startTick: s.tick, endTick, startBar: s.bar, endBar: barIndexAt(endTick - 1), beats, x, width };
+        x += width + GAP;
+        return card;
+    });
 });
 
-function cardFor(seg) {
-    const chord = { root: seg.region.chord.root, suffix: seg.region.chord.suffix, slashBass: -1 }; // the chord, not the tab's voicing
-    const shells = shellVoicings(chord, open.value, props.stringSet).map((v) => ({
+const currentTick = computed(() => {
+    const bar = bars.value[props.position.bar];
+    return bar ? bar.start + props.position.tick : 0;
+});
+
+const currentIndex = computed(() => {
+    const list = cards.value;
+    let lo = 0;
+    let hi = list.length - 1;
+    let found = 0;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].startTick <= currentTick.value) {
+            found = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return found;
+});
+
+// How far along the strip playback is: the current card's left edge plus the share of it already played
+const scrollX = computed(() => {
+    const card = cards.value[currentIndex.value];
+    if (!card) {
+        return 0;
+    }
+    const span = Math.max(1, card.endTick - card.startTick);
+    const progress = Math.min(1, Math.max(0, (currentTick.value - card.startTick) / span));
+    return card.x + progress * (card.width + GAP);
+});
+
+const trackMax = computed(() => (cards.value.length ? cards.value[cards.value.length - 1].x : 0));
+
+function cardFor(card) {
+    if (card.kind !== "chord") {
+        return card;
+    }
+    const chord = { root: card.seg.region.chord.root, suffix: card.seg.region.chord.suffix, slashBass: -1 }; // the chord, not the tab's voicing
+    const voicings = shellVoicings(chord, open.value, props.stringSet);
+    const shells = (props.shellOrder === "fret" ? byPosition(voicings) : voicings).map((v) => ({
         ...shellProps(v),
         label: chord.suffix === "5" && v.inversion === 1 ? "5th in bass" : ["Root", "1st inv.", "2nd inv."][v.inversion],
     }));
-    return { kind: "chord", seg, standard: standardShape(chord, open.value), shells };
+    return { ...card, standard: standardShape(chord, open.value), shells };
 }
 
-// The current bar and the ones after it, side by side. A bar holding two chords is just wider.
-const columns = computed(() => {
-    if (!props.analysis || props.analysis.bars.length === 0) {
-        return [];
+// Only the cards near the current one are drawn
+const visible = computed(() => cards.value.slice(Math.max(0, currentIndex.value - BEHIND), currentIndex.value + 1 + AHEAD).map(cardFor));
+
+function where(card) {
+    return card.startBar === card.endBar ? `Bar ${card.startBar + 1} · beat ${beatLabel(card.seg.at)}` : `Bars ${card.startBar + 1}–${card.endBar + 1}`;
+}
+
+const barsOf = (card) => Array.from({ length: card.endBar - card.startBar + 1 }, (_, k) => card.startBar + k);
+
+// Jumping a long way (a seek, a drag of the scrollbar) should snap, not slide across the whole song
+const glide = ref(true);
+let lastX = 0;
+watch(scrollX, (x) => {
+    if (Math.abs(x - lastX) > 700) {
+        glide.value = false;
+        requestAnimationFrame(() => requestAnimationFrame(() => (glide.value = true)));
     }
-    const { bars } = props.analysis;
-    const first = Math.min(currentBar.value, bars.length - 1);
-    const out = [];
-    let x = 0;
-    for (let b = first; b < Math.min(bars.length, first + 1 + AHEAD); b++) {
-        const segments = barSegments(props.analysis, bars[b], true);
-        const isCurrent = b === first;
-        let cards;
-        if (!isCurrent && segments.length === 1 && segments[0].continued) {
-            cards = [{ kind: "repeat" }]; // same chord as the bar before
+    lastX = x;
+});
+
+// The scrollbar: a position along the strip, mapped back to a moment in the song
+function tickAt(x) {
+    const list = cards.value;
+    let lo = 0;
+    let hi = list.length - 1;
+    let found = 0;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid].x <= x) {
+            found = mid;
+            lo = mid + 1;
         } else {
-            // A chord carried over from the bar before has its card already, except in the current bar where it is what's sounding
-            cards = segments.filter((s) => isCurrent || !s.continued).map((s) => (s.region.chord ? cardFor(s) : { kind: "rest", seg: s }));
+            hi = mid - 1;
         }
-        if (cards.length === 0) {
-            cards = [{ kind: "rest", seg: null }];
-        }
-        const widthOf = (c) => (c.kind === "chord" ? CARD_W : c.kind === "repeat" ? REPEAT_W : REST_W);
-        const width = cards.reduce((w, c) => w + widthOf(c), 0) + GAP * (cards.length - 1);
-        out.push({ bar: b, cards, x, width, start: bars[b].start, widthOf });
-        x += width + GAP;
     }
-    return out;
-});
+    const card = list[found];
+    const progress = Math.min(1, Math.max(0, (x - card.x) / (card.width + GAP)));
+    return Math.round(card.startTick + progress * (card.endTick - card.startTick));
+}
 
-// How far through the current bar playback is, 0..1: the strip glides by that much of the bar's width
-const progress = computed(() => {
-    const bar = props.analysis?.bars[currentBar.value];
-    return bar ? Math.min(1, Math.max(0, props.position.tick / bar.ticks)) : 0;
-});
-const offset = computed(() => {
-    const first = columns.value[0];
-    return first ? NOW_PAD - progress.value * (first.width + GAP) : NOW_PAD;
-});
-
-// The card that is sounding now, inside the current bar
-const nowBeat = computed(() => {
-    const bar = props.analysis?.bars[currentBar.value];
-    return bar ? props.position.tick / bar.ticksPerBeat + 1 : 1;
-});
-function isNow(colIndex, card) {
-    if (colIndex !== 0 || !card.seg) {
-        return false;
-    }
-    return nowBeat.value >= card.seg.at - 1e-6 && nowBeat.value < card.seg.at + card.seg.beats - 1e-6;
+// Dragging reports many positions a second; pass on the latest once per frame
+let scrubFrame = 0;
+function onScrub(value) {
+    cancelAnimationFrame(scrubFrame);
+    scrubFrame = requestAnimationFrame(() => emit("seek", tickAt(Number(value))));
 }
 
 function shift(by) {
@@ -154,6 +231,11 @@ function shift(by) {
                 <span class="strings">{{ stringsLabel }}</span>
                 <button :disabled="stringSet >= 3" aria-label="Higher strings" @click="shift(1)">›</button>
             </div>
+            <div class="group" role="group" aria-label="Order of the shell shapes" title="Lowest fret puts whichever shape is nearest the nut on the left; Inversion goes root, 1st, 2nd">
+                <span class="label">Order</span>
+                <button :class="{ on: shellOrder === 'fret' }" @click="emit('update:shellOrder', 'fret')">Lowest fret</button>
+                <button :class="{ on: shellOrder === 'inversion' }" @click="emit('update:shellOrder', 'inversion')">Inversion</button>
+            </div>
             <div class="group" v-if="songTuning && !songIsStandard" role="group" aria-label="Tuning">
                 <span class="label">Tuning</span>
                 <button :class="{ on: tuningMode === 'standard' }" @click="emit('update:tuningMode', 'standard')">Standard</button>
@@ -165,55 +247,69 @@ function shift(by) {
         <p v-if="!analysis" class="note pad">Analysing the tab…</p>
         <p v-else-if="analysis.chords.length === 0" class="note pad">No chords found.</p>
 
-        <div v-else class="highway">
-            <div class="strip" :class="{ glide }" :style="{ transform: `translateX(${offset}px)` }">
-                <div
-                    v-for="(col, ci) in columns"
-                    :key="col.bar"
-                    class="column"
-                    :class="{ current: ci === 0 }"
-                    :style="{ left: col.x + 'px', width: col.width + 'px' }"
-                    @click="emit('seek', col.start)"
-                >
-                    <span class="bar-number">Bar {{ col.bar + 1 }}</span>
-                    <div class="cards">
-                        <template v-for="(card, i) in col.cards" :key="i">
-                            <div v-if="card.kind === 'repeat'" class="repeat" title="Same chord as the bar before">%</div>
-                            <div v-else-if="card.kind === 'rest'" class="rest">N.C.</div>
-                            <div v-else class="card" :class="{ now: isNow(ci, card) }">
-                                <header>
-                                    <span class="name">{{ card.seg.region.name.replace(/\/.*/, "") }}</span>
-                                    <span class="roman">{{ card.seg.region.roman }}</span>
-                                    <span class="beat">{{ card.seg.continued ? "ringing" : "beat " + beatLabel(card.seg.at) }}</span>
-                                </header>
-                                <div class="diagrams">
-                                    <figure>
-                                        <ChordDiagram
-                                            v-if="card.standard"
-                                            :frets="card.standard.frets"
-                                            :fingers="card.standard.fingers"
-                                            :barre="card.standard.barre"
-                                            :base="card.standard.base"
-                                            :title="`${card.seg.region.name} chord chart`"
-                                        />
-                                        <div v-else class="missing">no shape</div>
-                                        <figcaption>Chart</figcaption>
-                                    </figure>
-                                    <span class="divider"></span>
-                                    <figure v-for="shell in card.shells" :key="shell.label">
-                                        <ChordDiagram :frets="shell.frets" :notes="shell.notes" :base="shell.base" :title="`${card.seg.region.name} ${shell.label}`" />
-                                        <figcaption>{{ shell.label }}</figcaption>
-                                        <div class="roles">
-                                            <span v-for="(r, i) in shell.roles" :key="i" :style="{ color: r.color }" :title="r.words">{{ r.label }}</span>
-                                        </div>
-                                    </figure>
-                                </div>
+        <template v-else>
+            <div class="highway">
+                <div class="strip" :class="{ glide }" :style="{ transform: `translateX(${NOW_PAD - scrollX}px)` }">
+                    <div
+                        v-for="card in visible"
+                        :key="card.key"
+                        class="item"
+                        :class="{ now: card.key === cards[currentIndex]?.key }"
+                        :style="{ left: card.x + 'px', width: card.width + 'px' }"
+                        @click="emit('seek', card.startTick)"
+                    >
+                        <div v-if="card.kind === 'rest'" class="rest">N.C.</div>
+                        <div v-else class="card">
+                            <header>
+                                <span class="name">{{ card.seg.region.name.replace(/\/.*/, "") }}</span>
+                                <span class="roman">{{ card.seg.region.roman }}</span>
+                                <span class="where">{{ where(card) }}</span>
+                            </header>
+                            <div class="diagrams">
+                                <figure>
+                                    <ChordDiagram
+                                        v-if="card.standard"
+                                        :frets="card.standard.frets"
+                                        :fingers="card.standard.fingers"
+                                        :barre="card.standard.barre"
+                                        :base="card.standard.base"
+                                        :title="`${card.seg.region.name} chord chart`"
+                                    />
+                                    <div v-else class="missing">no shape</div>
+                                    <figcaption>Chart</figcaption>
+                                </figure>
+                                <span class="divider"></span>
+                                <figure v-for="shell in card.shells" :key="shell.label">
+                                    <ChordDiagram :frets="shell.frets" :notes="shell.notes" :base="shell.base" :title="`${card.seg.region.name} ${shell.label}`" />
+                                    <figcaption>{{ shell.label }}</figcaption>
+                                    <div class="roles">
+                                        <span v-for="(r, i) in shell.roles" :key="i" :style="{ color: r.color }" :title="r.words">{{ r.label }}</span>
+                                    </div>
+                                </figure>
                             </div>
-                        </template>
+                            <!-- A chord held over several bars stays open: one segment per bar, the one being played lit -->
+                            <div v-if="card.endBar > card.startBar" class="held" :title="`Held for ${card.endBar - card.startBar + 1} bars`">
+                                <span v-for="b in barsOf(card)" :key="b" :class="{ now: b === position.bar }">{{ b + 1 }}</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
-        </div>
+
+            <!-- Scroll back and forward through the chords. This is the song position: everything else follows it. -->
+            <div class="scrub">
+                <span class="at">Bar {{ position.bar + 1 }} / {{ bars.length }}</span>
+                <input
+                    type="range"
+                    min="0"
+                    :max="trackMax"
+                    step="1"
+                    :value="scrollX"
+                    aria-label="Scroll through the chords and move the song position"
+                    @input="onScrub($event.target.value)"
+                />
+            </div>
+        </template>
     </div>
 </template>
 
@@ -295,47 +391,26 @@ function shift(by) {
     bottom: 0;
     left: 0;
     width: 0;
+
     // Position updates arrive a fraction of a beat apart; the transition turns them into a glide
     &.glide {
         transition: transform 0.35s linear;
     }
 }
 
-.column {
+// A card sits at a fixed place on the strip; it never moves relative to its neighbours
+.item {
     position: absolute;
     top: 0;
     cursor: pointer;
-
-    .bar-number {
-        display: block;
-        margin-bottom: 3px;
-        font-size: 0.68rem;
-        opacity: 0.5;
-    }
-
-    &.current .bar-number {
-        opacity: 1;
-        font-weight: 600;
-        color: rgb(110, 175, 255);
-    }
-}
-
-.cards {
-    display: flex;
-    gap: 10px;
-    align-items: flex-start;
 }
 
 .card {
-    width: 476px;
+    box-sizing: border-box;
+    width: 100%;
     padding: 6px 8px 4px;
     border: 1px solid rgba(128, 128, 128, 0.3);
     border-radius: 8px;
-
-    &.now {
-        border-color: rgb(80, 160, 255);
-        background: rgba(80, 160, 255, 0.14);
-    }
 
     header {
         display: flex;
@@ -353,12 +428,17 @@ function shift(by) {
             opacity: 0.65;
         }
 
-        .beat {
+        .where {
             margin-left: auto;
-            font-size: 0.68rem;
-            opacity: 0.5;
+            font-size: 0.7rem;
+            opacity: 0.55;
         }
     }
+}
+
+.item.now .card {
+    border-color: rgb(80, 160, 255);
+    background: rgba(80, 160, 255, 0.14);
 }
 
 .diagrams {
@@ -405,14 +485,89 @@ function shift(by) {
     }
 }
 
-.repeat,
+// A chord held for more than a bar: its bars, with the one playing lit
+.held {
+    display: flex;
+    gap: 2px;
+    margin-top: 5px;
+
+    span {
+        flex: 1;
+        padding: 1px 0;
+        text-align: center;
+        font-size: 0.66rem;
+        border-radius: 3px;
+        background: rgba(128, 128, 128, 0.18);
+        opacity: 0.7;
+
+        &.now {
+            background: rgba(80, 160, 255, 0.55);
+            opacity: 1;
+            font-weight: 700;
+        }
+    }
+}
+
 .rest {
-    width: 100%;
     padding: 36px 0;
     text-align: center;
     border: 1px dashed rgba(128, 128, 128, 0.35);
     border-radius: 8px;
     font-size: 1.1rem;
     opacity: 0.5;
+}
+
+// The scrollbar under the strip
+.scrub {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding-top: 6px;
+
+    .at {
+        flex: none;
+        min-width: 86px;
+        font-size: 0.75rem;
+        opacity: 0.7;
+    }
+
+    input[type="range"] {
+        flex: 1;
+        height: 14px;
+        margin: 0;
+        background: transparent;
+        cursor: pointer;
+        -webkit-appearance: none;
+        appearance: none;
+
+        &::-webkit-slider-runnable-track {
+            height: 8px;
+            border-radius: 4px;
+            background: rgba(128, 128, 128, 0.28);
+        }
+
+        &::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 64px;
+            height: 8px;
+            border-radius: 4px;
+            background: rgba(80, 160, 255, 0.9);
+        }
+
+        &::-moz-range-track {
+            height: 8px;
+            border-radius: 4px;
+            background: rgba(128, 128, 128, 0.28);
+        }
+
+        &::-moz-range-thumb {
+            width: 64px;
+            height: 8px;
+            border: 0;
+            border-radius: 4px;
+            background: rgba(80, 160, 255, 0.9);
+        }
+    }
 }
 </style>
