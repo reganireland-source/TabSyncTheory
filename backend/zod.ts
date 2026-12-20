@@ -81,6 +81,12 @@ export type YoutubeData = z.infer<typeof YoutubeAddDataSchema>;
 export const SyncAccuracySchema = z.object({
     level: z.enum(["good", "fair", "poor"]),
     z: z.number(),
+    // Set by the candidate comparison: which method this is, and how it was measured (held-out onsets lined up, against
+    // the share that would line up by chance, and how far the error wanders between sections, in ms)
+    method: z.string().optional(),
+    hitRate: z.number().optional(),
+    chance: z.number().optional(),
+    driftMs: z.number().optional(),
 });
 export type SyncAccuracy = z.infer<typeof SyncAccuracySchema>;
 

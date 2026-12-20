@@ -59,6 +59,8 @@ The goal is to bring theory into the practice loop, so that learning a song teac
 - **Sync accuracy.** The audio sync engine (TabSync's, unchanged) already measures how well the tab's notes line up with the recording. That score is now saved with the
   sync and shown as a small *Sync good / fair / low* badge beside the Audio button, in the audio list and on the audio settings page. A sync set by hand shows no badge,
   because there is no measurement to report.
+- **Sync options, side by side.** On each recording's audio page you choose how the tab follows it: *No sync*; *Simple* or *Advanced* set by hand; the original auto-sync's *one shift* or *shift and tempo*; or the new *follow the music*, which matches the tab to the recording by the notes that sound, bends to follow a free-time intro or a band that drifts, then tightens every bar against the recording's attacks. "Measure every method" scores them all the same way on that recording (share of the tab's notes that line up against what would by chance, drift between sections, spread), so the choice is informed. Auto-sync on a new download runs all of them and saves the best.
+- **Chord shell shapes** are tinted by inversion (root blue, 1st amber, 2nd pink), the same wherever the shape sits, so they can be told apart at a glance while playing.
 - **Lyrics.** Time-synced lyrics are fetched automatically, highlighted as the song plays (click a line to jump there, nudge the timing if it runs early or late), plus a
   large **Next Lyric** view that shows just the current and next line, for performing.
 

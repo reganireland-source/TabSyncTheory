@@ -43,12 +43,14 @@ import { applyExactSync, autoApplyBestSource, listSourcesForTab } from "./songst
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { cleanParams, refineSync, syncAccuracyReport } from "./sync/accuracy.ts";
+import { syncCandidates } from "./sync/candidates.ts";
 import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
 import { getLayout, LayoutSchema, parseLayoutMode, resetLayout, saveLayout } from "./layout.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
 import { getSoundFontPath, listSoundFonts } from "./soundfonts.ts";
 import { setSongsterrCookie } from "./songsterr/cookie.ts";
-import { resetSongsterrGate } from "./songsterr/video-points.ts";
+import { resetSongsterrGate, savePastedVideoPoints } from "./songsterr/video-points.ts";
+import { resolveSongsterrRef } from "./songsterr/reference-sync.ts";
 
 let httpServer: ServerType;
 
@@ -646,6 +648,18 @@ export async function main() {
         }
     });
 
+    // Every sync method measured on this recording, to choose between (nothing is saved)
+    app.post("/api/tab/:id/audio/:filename/sync-candidates", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.param("filename");
+            checkFilename(filename);
+            return c.json({ ok: true, ...await syncCandidates(c.req.param("id"), filename) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
     // Sync accuracy: how the saved sync sits on the recording, per bar. Query parameters adjust the measuring.
     app.get("/api/tab/:id/audio/:filename/sync-accuracy", async (c) => {
         try {
@@ -680,6 +694,22 @@ export async function main() {
                 ok: true,
                 ...result,
             });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Songsterr timing fetched by the user's own browser, for when Songsterr refuses this server
+    app.post("/api/tab/:id/songsterr-points", async (c) => {
+        try {
+            await checkLogin(c);
+            const ref = await resolveSongsterrRef(await getTab(c.req.param("id")));
+            if (!ref) {
+                throw new Error("This tab was not imported from Songsterr.");
+            }
+            const body = await c.req.json();
+            const recordings = await savePastedVideoPoints(ref.songId, ref.revisionId, (body as { json?: unknown })?.json ?? body);
+            return c.json({ ok: true, recordings });
         } catch (e) {
             return generalError(c, e);
         }

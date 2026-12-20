@@ -302,7 +302,8 @@ def compute_drift(bars, ref_ms, scale, offset_ms, peaks_ms):
 # --- Main ------------------------------------------------------------------
 
 
-def main(timeline_path, audio_path, drums_path=None, method="auto"):
+def solve(timeline_path, audio_path, drums_path=None, method="auto"):
+    """The result dict for one recording (what main prints)."""
     timeline = load_timeline(timeline_path)
     bars = timeline["bars"]
     if not bars:
@@ -411,7 +412,7 @@ def main(timeline_path, audio_path, drums_path=None, method="auto"):
         "detectedPeaks": int(peaks_ms.size),
         "syncPoints": sync_points,
     }
-    print(json.dumps(result))
+    return result
 
 
 if __name__ == "__main__":
@@ -423,4 +424,4 @@ if __name__ == "__main__":
         sys.exit(2)
     drums_arg = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None
     method_arg = sys.argv[4] if len(sys.argv) > 4 else "auto"
-    main(sys.argv[1], sys.argv[2], drums_arg, method_arg)
+    print(json.dumps(solve(sys.argv[1], sys.argv[2], drums_arg, method_arg)))

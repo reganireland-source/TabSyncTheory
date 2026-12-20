@@ -17,6 +17,10 @@ const hint = computed(() => {
     if (!a) {
         return "";
     }
+    if (a.hitRate !== undefined) {
+        const how = { none: "no sync", "engine-simple": "one shift", "engine-advanced": "shift and tempo", warp: "following the music" }[a.method] ?? a.method;
+        return `Measured for "${how}": ${Math.round(a.hitRate * 100)}% of the tab's notes line up with the recording (${Math.round(a.chance * 100)}% would by chance), and the error drifts ${a.driftMs} ms between sections. That is ${a.z.toFixed(1)} standard deviations better than chance. Trust your ears over it.`;
+    }
     const base = `Auto-sync measured the tab's notes lining up with the audio ${a.z.toFixed(1)} standard deviations better than chance (good is 3.5 or more, fair 2 or more).`;
     return a.level === "poor"
         ? `${base} That is low: check the sync by ear, or adjust it by hand.`

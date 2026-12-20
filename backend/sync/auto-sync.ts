@@ -4,6 +4,7 @@ import { dataDir, getSourceDir, getWorkerScriptDir, tabDir } from "../util.ts";
 import { extractTimeline } from "../songsterr/timeline.ts";
 import { resolvePython } from "../tools.ts";
 import { SyncAccuracySchema } from "../zod.ts";
+import { accuracyOf, bestCandidate, syncCandidates } from "./candidates.ts";
 
 interface SyncPointResult {
     bar: number;
@@ -24,6 +25,8 @@ export interface AutoSyncResult {
     confidenceLevel: string;
     simpleConfidenceZ: number;
     advancedConfidenceZ: number;
+    /** Which candidate auto mode saved ("warp", "engine-simple"...) */
+    chosen?: string;
 }
 
 async function workerScriptPath(): Promise<string> {
@@ -68,6 +71,39 @@ export async function autoSyncAudio(
     filename: string,
     method: "auto" | "simple" | "advanced" = "auto",
 ): Promise<AutoSyncResult> {
+    // "auto" tries every method, measures each the same way, and saves the best one; the others run one engine mode
+    if (method === "auto") {
+        const report = await syncCandidates(tabId, filename);
+        const chosen = bestCandidate(report);
+        const tab = await getTab(tabId);
+        await updateAudio(tab, filename, {
+            syncMethod: chosen.syncMethod,
+            simpleSync: chosen.simpleSync,
+            advancedSync: chosen.advancedSync,
+            syncAccuracy: accuracyOf(chosen),
+        });
+        const points = chosen.advancedSync.split("\n").filter(Boolean).map((l) => {
+            const [, bar, , ms] = l.split(/\s+/);
+            return { bar: Number(bar), ms: Number(ms) };
+        });
+        return {
+            syncMethod: chosen.syncMethod,
+            simpleSync: chosen.simpleSync,
+            tabBpm: report.tabBpm,
+            audioBpm: 0,
+            scale: chosen.detail?.scale ?? 1,
+            offsetMs: chosen.detail?.offsetMs ?? chosen.simpleSync,
+            syncPoints: points,
+            advancedSync: chosen.advancedSync,
+            hasRepeats: report.hasRepeats,
+            confidenceZ: chosen.z,
+            confidenceLevel: chosen.metrics.level,
+            simpleConfidenceZ: report.candidates.find((c) => c.id === "engine-simple")?.z ?? 0,
+            advancedConfidenceZ: report.candidates.find((c) => c.id === "warp")?.z ?? 0,
+            chosen: chosen.id,
+        };
+    }
+
     const tab = await getTab(tabId);
 
     const tabPath = getTabFilePath(tab);

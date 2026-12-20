@@ -142,6 +142,10 @@ def report(bars, ref_ms, peaks, sync, params, duration_ms):
             "medianMs": round(float(np.median(diff[close]))) if close.sum() >= 5 else None,
         })
 
+    # What the same onsets would score by luck: shifted well away from where they belong, by amounts that are not a
+    # whole beat, so a steady pulse cannot line them up again
+    chance = float(np.mean([residuals(mapped + shift, peaks, params["tolerance"])[1].mean() for shift in (-570.0, -410.0, -250.0, 250.0, 410.0, 570.0)]))
+
     overall_close = near
     median = float(np.median(diff[overall_close])) if overall_close.any() else 0.0
     spread = float(np.median(np.abs(diff[overall_close] - median))) if overall_close.any() else 0.0
@@ -152,6 +156,8 @@ def report(bars, ref_ms, peaks, sync, params, duration_ms):
     return {
         "tolerance": params["tolerance"],
         "hitRate": round(float(hit.mean()), 3),
+        # The same measure for onsets moved off their place: the hit rate only means something against this
+        "chanceHitRate": round(chance, 3),
         # A steady lead or lag everywhere: one offset away from right, or the audio device's latency
         "biasMs": round(median),
         # How tightly the onsets cluster round that: the tab and the playing agree this well
@@ -161,11 +167,11 @@ def report(bars, ref_ms, peaks, sync, params, duration_ms):
         "barsPastAudioEnd": past_end,
         "sections": sections,
         "bars": per_bar,
-        "verdict": verdict(median, spread, drift_range, float(hit.mean()), past_end),
+        "verdict": verdict(median, spread, drift_range, float(hit.mean()), chance, past_end),
     }
 
 
-def verdict(bias, spread, drift, hit_rate, past_end):
+def verdict(bias, spread, drift, hit_rate, chance, past_end):
     """In words, what is wrong and what to do about it."""
     notes = []
     if past_end:
@@ -178,8 +184,8 @@ def verdict(bias, spread, drift, hit_rate, past_end):
         notes.append(f"Everything is {abs(round(bias))} ms {'late' if bias < 0 else 'early'}. Shift the offset by {round(bias)} ms.")
     if spread > 40:
         notes.append("The onsets are loosely clustered, so the recording differs from the tab in feel or notes; expect a looser fit.")
-    if hit_rate < 0.35:
-        notes.append("Few onsets line up at all: check this is the right recording, or re-run Auto-sync.")
+    if hit_rate < 1.5 * chance:
+        notes.append("The tab's onsets line up barely better than chance: check this is the right recording, or re-run Auto-sync.")
     if not notes:
         notes.append("Tight and steady.")
     return notes

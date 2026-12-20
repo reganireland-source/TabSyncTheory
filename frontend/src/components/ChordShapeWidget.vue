@@ -207,6 +207,7 @@ function cardFor(card) {
     const voicings = shellVoicings(chord, open.value, props.stringSet);
     const shells = (props.shellOrder === "fret" ? byPosition(voicings) : voicings).map((v) => ({
         ...shellProps(v),
+        inversion: v.inversion,
         label: chord.suffix === "5" && v.inversion === 1 ? "5th in bass" : ["Root", "1st inv.", "2nd inv."][v.inversion],
     }));
     return { ...card, standard: standardShape(chord, open.value), shells };
@@ -284,6 +285,12 @@ function shift(by) {
                 <button :class="{ on: tuningMode === 'song' }" @click="emit('update:tuningMode', 'song')">{{ songTuningName || "Song's" }}</button>
             </div>
             <span v-else class="note">Standard tuning</span>
+            <!-- The tint behind each shell shape is the same wherever it appears, so the shape can be told at a glance -->
+            <div class="group key" aria-label="Shape colours" title="The colour behind a shell shape says which inversion it is">
+                <span class="chip inv-0">Root</span>
+                <span class="chip inv-1">1st inv.</span>
+                <span class="chip inv-2">2nd inv.</span>
+            </div>
             <div class="group zoom" role="group" aria-label="Size">
                 <span class="label">Size</span>
                 <button title="Smaller" :disabled="zoom <= ZOOM_MIN" @click="setZoom(zoom - 0.25)">−</button>
@@ -329,7 +336,7 @@ function shift(by) {
                                     <figcaption>Chart</figcaption>
                                 </figure>
                                 <span class="divider"></span>
-                                <figure v-for="shell in card.shells" :key="shell.label">
+                                <figure v-for="shell in card.shells" :key="shell.label" class="shell" :class="`inv-${shell.inversion}`">
                                     <ChordDiagram :frets="shell.frets" :notes="shell.notes" :base="shell.base" :scale="diagramScale" :title="`${card.seg.region.name} ${shell.label}`" />
                                     <figcaption>{{ shell.label }}</figcaption>
                                     <div class="roles">
@@ -495,6 +502,46 @@ function shift(by) {
 .item.now .card {
     border-color: rgb(80, 160, 255);
     background: rgba(80, 160, 255, 0.14);
+}
+
+// Root position, 1st and 2nd inversion each get one see-through colour, wherever the shape sits in the row
+$inversions: (
+    0: (80, 160, 255),
+    1: (242, 170, 50),
+    2: (222, 90, 170),
+);
+
+@each $n, $rgb in $inversions {
+    .inv-#{$n} {
+        --inv: #{nth($rgb, 1)}, #{nth($rgb, 2)}, #{nth($rgb, 3)};
+    }
+}
+
+.shell {
+    padding: 3px 4px 2px;
+    border-radius: 8px;
+    background: rgba(var(--inv), 0.17);
+    box-shadow: inset 0 -3px 0 rgba(var(--inv), 0.75);
+
+    figcaption {
+        color: rgb(var(--inv));
+        opacity: 1;
+        font-weight: 600;
+    }
+}
+
+.key {
+    gap: 4px;
+
+    .chip {
+        padding: 0 8px;
+        border-radius: 999px;
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: rgb(var(--inv));
+        background: rgba(var(--inv), 0.17);
+        box-shadow: inset 0 -2px 0 rgba(var(--inv), 0.75);
+    }
 }
 
 .diagrams {

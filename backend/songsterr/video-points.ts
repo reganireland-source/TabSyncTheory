@@ -11,6 +11,8 @@
  */
 
 import type { TimelinePerformedBar } from "./timeline.ts";
+import * as path from "@std/path";
+import { dataDir } from "../util.ts";
 import { getSongsterrCookie } from "./cookie.ts";
 
 const SONGSTERR_API_BASE = "https://www.songsterr.com";
@@ -164,6 +166,28 @@ export async function fetchSongsterrMeta(songId: number): Promise<SongsterrMeta>
     return result;
 }
 
+// Timing the user fetched with their own browser and pasted in (Songsterr can refuse this server outright). It is kept
+// on disk, so it survives a restart, and it is read before the network is tried.
+const pastedPointsFile = (songId: number, revisionId: number) => path.join(dataDir, "songsterr-points", `${songId}-${revisionId}.json`);
+
+/** Keep video-points JSON from the browser: the array Songsterr's `/api/video-points/<song>/<revision>/list` returns. */
+export async function savePastedVideoPoints(songId: number, revisionId: number, raw: unknown): Promise<number> {
+    const entries = (typeof raw === "string" ? JSON.parse(raw) : raw) as unknown;
+    if (entries === null) {
+        throw new Error("Songsterr has no video timing for this song (it answered null), so there is no exact sync to use. Use Advanced sync on the audio instead.");
+    }
+    const valid = (Array.isArray(entries) ? entries : []).filter((e): e is SongsterrVideoPointEntry =>
+        typeof e?.videoId === "string" && Array.isArray(e?.points) && e.points.every((p: unknown) => typeof p === "number")
+    );
+    if (valid.length === 0) {
+        throw new Error("That is not Songsterr video timing: expected a list of recordings, each with a videoId and points.");
+    }
+    await Deno.mkdir(path.dirname(pastedPointsFile(songId, revisionId)), { recursive: true });
+    await Deno.writeTextFile(pastedPointsFile(songId, revisionId), JSON.stringify(valid));
+    pointsCache.set(`${songId}:${revisionId}`, { at: Date.now() + 1000 * 60 * 60 * 24 * 365, value: valid });
+    return valid.length;
+}
+
 export async function fetchSongsterrVideoPoints(
     songId: number,
     revisionId: number,
@@ -172,6 +196,13 @@ export async function fetchSongsterrVideoPoints(
     const cached = pointsCache.get(key);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
         return cached.value;
+    }
+    try {
+        const pasted = JSON.parse(await Deno.readTextFile(pastedPointsFile(songId, revisionId))) as SongsterrVideoPointEntry[];
+        pointsCache.set(key, { at: Date.now() + 1000 * 60 * 60 * 24 * 365, value: pasted });
+        return pasted;
+    } catch {
+        // nothing pasted: ask Songsterr
     }
 
     const entries = await fetchJson<SongsterrVideoPointEntry[]>(

@@ -1,0 +1,416 @@
+<script setup>
+import { computed, ref } from "vue";
+import { baseURL } from "../app.js";
+import SyncCheck from "./SyncCheck.vue";
+
+/**
+ * Every way to line the tab up with one recording, described and selectable. Nothing is saved until "Use this sync".
+ * The automatic ones are measured the same way on this recording, so their numbers can be compared before choosing.
+ */
+const props = defineProps({
+    tabId: { type: [String, Number], required: true },
+    // { filename, syncMethod, simpleSync (ms), advancedSync (text), syncAccuracy }
+    audio: { type: Object, required: true },
+});
+const emit = defineEmits(["save", "applied"]);
+
+const OPTIONS = [
+    {
+        id: "none",
+        title: "No sync",
+        short: "Plays as written",
+        kind: "fixed",
+        blurb: "Nothing is done. The recording starts when the tab starts, and the tab keeps its own tempo.",
+        when: "Right for a backing track made from this tab, or for a first listen.",
+    },
+    {
+        id: "manual-simple",
+        title: "Simple",
+        short: "You set one start time",
+        kind: "manual",
+        blurb: "One time shift for the whole song: where in the recording does bar 1 start?",
+        when: "Good when the band plays to a click and the tab's tempo is right. You type the number.",
+    },
+    {
+        id: "manual-advanced",
+        title: "Advanced",
+        short: "Times for chosen bars",
+        kind: "manual",
+        blurb: "A start time for the bars you choose, written as \\sync lines; the bars between are spread evenly.",
+        when: "For fixing one section by ear, or pasting points from another tool.",
+    },
+    {
+        id: "engine-simple",
+        title: "One shift",
+        short: "One time shift",
+        kind: "auto",
+        blurb: "The original auto-sync, offset only. It finds the single best time shift by lining up the tab's drum hits with the recording's.",
+        when: "Fast, and fine for a steady band with clear drums. It cannot follow a tempo that moves.",
+    },
+    {
+        id: "engine-advanced",
+        title: "Shift and tempo",
+        short: "Shift plus tempo",
+        kind: "auto",
+        blurb: "The original auto-sync, advanced mode: a shift, a tempo correction of up to 3%, and a small correction for each stretch of bars.",
+        when: "For recordings a little faster or slower than the tab. It still works from drum hits, so it struggles with sparse songs.",
+    },
+    {
+        id: "warp",
+        title: "Follow the music",
+        short: "Follows tempo drift",
+        kind: "auto",
+        blurb: "New. It matches the tab to the recording by the notes that are sounding, bends the match to follow a free-time intro or a band that speeds up and slows down, then tightens every bar against the recording's attacks.",
+        when: "Best for ballads and live recordings. It is slower (about a minute) and is checked against the same measure as the others.",
+    },
+];
+
+const selected = ref(null);
+const manualSeconds = ref((props.audio.simpleSync || 0) / 1000);
+const manualPoints = ref(props.audio.advancedSync || "");
+const report = ref(null);
+const analysing = ref(false);
+const error = ref("");
+
+const candidate = (id) => report.value?.candidates.find((c) => c.id === id) ?? null;
+
+// Which option the saved sync is, as far as it can be told
+const currentId = computed(() => {
+    const a = props.audio;
+    if (a.syncAccuracy?.method && OPTIONS.some((o) => o.id === a.syncAccuracy.method)) {
+        return a.syncAccuracy.method;
+    }
+    if (a.syncMethod === "advanced") {
+        return "manual-advanced";
+    }
+    return a.simpleSync === 0 ? "none" : "manual-simple";
+});
+
+const chosen = computed(() => selected.value ?? currentId.value);
+const option = computed(() => OPTIONS.find((o) => o.id === chosen.value));
+const chosenCandidate = computed(() => candidate(chosen.value));
+
+const canSave = computed(() => {
+    const o = option.value;
+    if (!o) {
+        return false;
+    }
+    if (o.kind === "auto") {
+        return !!chosenCandidate.value;
+    }
+    if (o.id === "manual-advanced") {
+        return manualPoints.value.trim().length > 0;
+    }
+    return o.id === "manual-simple" ? Number.isFinite(Number(manualSeconds.value)) : true;
+});
+
+async function analyse() {
+    analysing.value = true;
+    error.value = "";
+    try {
+        const res = await fetch(`${baseURL}/api/tab/${props.tabId}/audio/${encodeURIComponent(props.audio.filename)}/sync-candidates`, { method: "POST", credentials: "include" });
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+            throw new Error(data.msg || `HTTP ${res.status}`);
+        }
+        report.value = data;
+        const best = data.candidates.find((c) => c.recommended);
+        if (best && selected.value === null) {
+            selected.value = best.id;
+        }
+    } catch (e) {
+        error.value = e.message;
+    } finally {
+        analysing.value = false;
+    }
+}
+
+function save() {
+    const o = option.value;
+    const c = chosenCandidate.value;
+    const accuracy = c ? { level: c.metrics.level, z: c.z, method: c.id, hitRate: c.metrics.hitRate, chance: c.metrics.chance, driftMs: c.metrics.driftMs } : undefined;
+    if (o.kind === "auto") {
+        emit("save", { syncMethod: c.syncMethod, simpleSync: c.simpleSync, advancedSync: c.advancedSync, syncAccuracy: accuracy });
+    } else if (o.id === "none") {
+        emit("save", { syncMethod: "simple", simpleSync: 0, advancedSync: "", syncAccuracy: accuracy });
+    } else if (o.id === "manual-simple") {
+        emit("save", { syncMethod: "simple", simpleSync: Math.round(Number(manualSeconds.value) * 1000), advancedSync: "" });
+    } else {
+        emit("save", { syncMethod: "advanced", simpleSync: 0, advancedSync: manualPoints.value });
+    }
+}
+
+const pct = (x) => `${Math.round(x * 100)}%`;
+const levelWords = { good: "Good", fair: "Fair", poor: "Low" };
+const manual = OPTIONS.filter((o) => o.kind !== "auto");
+const automatic = OPTIONS.filter((o) => o.kind === "auto");
+</script>
+
+<template>
+    <div class="sync-picker">
+        <div class="top">
+            <h4>
+                Sync
+                <span
+                    class="help"
+                    title="Each automatic method can be measured on this recording. They are all scored on the same notes: the share that line up with the recording against the share that would by chance, and how far the error drifts between sections. Nothing is saved until you press Use this sync."
+                >?</span>
+            </h4>
+            <span v-if="analysing" class="busy">Listening to the whole recording four ways, about a minute…</span>
+            <button class="btn btn-sm btn-primary" :disabled="analysing" @click.prevent="analyse()">
+                {{ analysing ? "Measuring…" : report ? "Measure again" : "Measure the automatic methods" }}
+            </button>
+        </div>
+        <div v-if="error" class="alert alert-warning py-1 my-1">{{ error }}</div>
+
+        <div class="group-label">Set it yourself</div>
+        <div class="tiles" role="radiogroup" aria-label="Sync method">
+            <button v-for="o in manual" :key="o.id" type="button" role="radio" :aria-checked="chosen === o.id" class="tile" :class="{ picked: chosen === o.id }" @click.prevent="selected = o.id">
+                <span class="name">{{ o.title }}<span v-if="currentId === o.id" class="tag now">saved now</span></span>
+                <span class="short">{{ o.short }}</span>
+                <span v-if="candidate(o.id)" class="nums"><span class="level" :class="candidate(o.id).metrics.level">{{ levelWords[candidate(o.id).metrics.level] }}</span> {{ pct(candidate(o.id).metrics.hitRate) }} line up · {{ candidate(o.id).metrics.driftMs }} ms drift</span>
+            </button>
+        </div>
+
+        <div class="group-label">Measured for you</div>
+        <div class="tiles" role="radiogroup" aria-label="Automatic sync method">
+            <button v-for="o in automatic" :key="o.id" type="button" role="radio" :aria-checked="chosen === o.id" class="tile" :class="{ picked: chosen === o.id, best: candidate(o.id)?.recommended }" @click.prevent="selected = o.id">
+                <span class="name">
+                    {{ o.title }}
+                    <span v-if="currentId === o.id" class="tag now">saved now</span>
+                    <span v-if="candidate(o.id)?.recommended" class="tag best">best</span>
+                </span>
+                <span class="short">{{ o.short }}</span>
+                <span v-if="candidate(o.id)" class="nums"><span class="level" :class="candidate(o.id).metrics.level">{{ levelWords[candidate(o.id).metrics.level] }}</span> {{ pct(candidate(o.id).metrics.hitRate) }} line up · {{ candidate(o.id).metrics.driftMs }} ms drift</span>
+                <span v-else class="nums dim">not measured</span>
+            </button>
+        </div>
+
+        <div class="chosen">
+            <div class="about">
+                <strong>{{ option?.title }}.</strong> {{ option?.blurb }}
+                <span class="dim">{{ option?.when }}</span>
+                <span v-if="chosenCandidate" class="detail">
+                    Lines up {{ pct(chosenCandidate.metrics.hitRate) }} (chance {{ pct(chosenCandidate.metrics.chance) }}), drift {{ chosenCandidate.metrics.driftMs }} ms, spread {{ chosenCandidate.metrics.spreadMs }} ms<template v-if="chosenCandidate.detail?.offsetMs !== undefined">, starts at {{ (chosenCandidate.detail.offsetMs / 1000).toFixed(2) }} s</template><template v-if="chosenCandidate.detail?.scale && chosenCandidate.detail.scale !== 1">, tempo ×{{ chosenCandidate.detail.scale }}</template><template v-if="chosenCandidate.metrics.barsPastEnd">, <span class="text-warning">{{ chosenCandidate.metrics.barsPastEnd }} bars past the end</span></template>.
+                </span>
+                <span v-else-if="option?.kind === 'auto'" class="detail dim">Measure first: this method needs the recording analysed.</span>
+            </div>
+            <button class="btn btn-primary use" :disabled="!canSave" @click.prevent="save()">Use this sync</button>
+        </div>
+
+        <div v-if="chosen === 'manual-simple'" class="manual">
+            Bar 1 starts at <input v-model.number="manualSeconds" type="number" step="0.05" class="form-control form-control-sm" /> seconds into the recording
+        </div>
+        <div v-if="chosen === 'manual-advanced'" class="manual">
+            <textarea v-model="manualPoints" class="form-control form-control-sm" rows="4" placeholder="\sync 0 0 600&#10;\sync 16 0 56000"></textarea>
+            <span class="dim">\sync bar occurrence milliseconds. Bar 0 is the first bar.</span>
+        </div>
+
+        <details class="more">
+            <summary>Check the saved sync bar by bar · Songsterr timing</summary>
+            <p class="dim">Songsterr's own timing, when it exists for this song, is applied from the Songsterr box above and replaces any of these.</p>
+            <SyncCheck :tabId="tabId" :filename="audio.filename" @applied="emit('applied')" />
+        </details>
+    </div>
+</template>
+
+<style scoped lang="scss">
+.sync-picker {
+    margin: 8px 0 10px;
+    padding: 10px 12px;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    border-radius: 12px;
+    background: rgba(128, 128, 128, 0.05);
+}
+
+.top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    h4 {
+        margin: 0;
+        font-size: 1rem;
+        flex: none;
+    }
+
+    .busy {
+        flex: 1;
+        font-size: 0.78rem;
+        color: #d29922;
+    }
+
+    .btn {
+        margin-left: auto;
+        flex: none;
+    }
+}
+
+.help {
+    display: inline-block;
+    width: 1.2em;
+    height: 1.2em;
+    margin-left: 4px;
+    border: 1px solid rgba(128, 128, 128, 0.6);
+    border-radius: 50%;
+    font-size: 0.72rem;
+    line-height: 1.1em;
+    text-align: center;
+    opacity: 0.7;
+    cursor: help;
+}
+
+.group-label {
+    margin: 8px 0 3px;
+    font-size: 0.66rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    opacity: 0.55;
+}
+
+.tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+
+    @media (max-width: 640px) {
+        grid-template-columns: 1fr;
+    }
+}
+
+.tile {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 6px 9px;
+    border: 1px solid rgba(128, 128, 128, 0.3);
+    border-radius: 9px;
+    background: none;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.12s, background-color 0.12s;
+
+    &:hover {
+        background: rgba(128, 128, 128, 0.1);
+    }
+
+    &.picked {
+        border-color: rgb(80, 160, 255);
+        background: rgba(80, 160, 255, 0.14);
+    }
+
+    &.best:not(.picked) {
+        border-color: rgba(63, 185, 80, 0.6);
+    }
+
+    .name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        font-size: 0.88rem;
+    }
+
+    .short {
+        font-size: 0.75rem;
+        opacity: 0.65;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .nums {
+        margin-top: 2px;
+        font-size: 0.72rem;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+}
+
+.tag {
+    padding: 0 6px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: 0.62rem;
+    font-weight: 500;
+
+    &.now {
+        color: rgb(80, 160, 255);
+    }
+
+    &.best {
+        color: #3fb950;
+    }
+}
+
+.level {
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    color: #111;
+
+    &.good {
+        background: #3fb950;
+    }
+
+    &.fair {
+        background: #d29922;
+    }
+
+    &.poor {
+        background: #f85149;
+    }
+}
+
+.chosen {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid rgba(128, 128, 128, 0.25);
+
+    .about {
+        flex: 1;
+        font-size: 0.82rem;
+        line-height: 1.35;
+
+        .detail {
+            display: block;
+            margin-top: 2px;
+        }
+    }
+
+    .use {
+        flex: none;
+        white-space: nowrap;
+    }
+}
+
+.manual {
+    margin-top: 6px;
+    font-size: 0.84rem;
+
+    input[type="number"] {
+        display: inline-block;
+        width: 6.5em;
+    }
+}
+
+.more {
+    margin-top: 8px;
+    font-size: 0.8rem;
+
+    summary {
+        cursor: pointer;
+        opacity: 0.7;
+    }
+}
+
+.dim {
+    opacity: 0.6;
+}
+</style>

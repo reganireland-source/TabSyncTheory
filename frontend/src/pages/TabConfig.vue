@@ -6,12 +6,14 @@ import Vue3Dropzone from "@jaxtheprime/vue3-dropzone";
 import { supportedAudioFormatCommaString, supportedFormatCommaString } from "../../../backend/common.js";
 import SyncOptions from "../components/SyncOptions.vue";
 import SyncBadge from "../components/SyncBadge.vue";
+import SyncCheck from "../components/SyncCheck.vue";
+import SyncPicker from "../components/SyncPicker.vue";
 import { FontAwesomeIcon } from "../icon.ts";
 
 const alphaTab = await import("@coderline/alphatab");
 
 export default defineComponent({
-    components: { SyncOptions, SyncBadge, Vue3Dropzone, FontAwesomeIcon },
+    components: { SyncOptions, SyncBadge, SyncCheck, SyncPicker, Vue3Dropzone, FontAwesomeIcon },
     data() {
         return {
             tabID: -1,
@@ -41,6 +43,8 @@ export default defineComponent({
             songsterrSources: null,
             songsterrApplying: null,
             songsterrShowAll: false,
+            pastedTiming: "",
+            pastingTiming: false,
             // Which sync UI to show: Songsterr's exact timing (when this tab has
             // reference sources) or the manual/auto Simple + Advanced controls.
             syncMode: "manual",
@@ -307,6 +311,23 @@ export default defineComponent({
             }
         },
 
+        // Save the sync chosen in the picker for one recording
+        async saveSync(audio, sync) {
+            try {
+                const res = await fetch(baseURL + `/api/tab/${this.tab.id}/audio/${encodeURIComponent(audio.filename)}`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(sync),
+                });
+                await checkFetch(res);
+                notify({ text: "Sync saved.", type: "success" });
+                await this.load();
+            } catch (e) {
+                generalError(e);
+            }
+        },
+
         async saveAudio(audio) {
             let res;
             try {
@@ -384,6 +405,32 @@ export default defineComponent({
             if (!this.syncModeInitialized) {
                 this.syncMode = this.songsterrSources?.available ? "songsterr" : "manual";
                 this.syncModeInitialized = true;
+            }
+        },
+
+        // The console snippet that fetches this song's timing inside the user's own songsterr.com tab
+        timingSnippet() {
+            const { songId, revisionId } = this.songsterrSources ?? {};
+            return `copy(await (async () => { const m = await fetch('/api/meta/${songId}').then(r => r.json()); for (const rev of [${revisionId}, m.revisionId]) { const t = await fetch('/api/video-points/${songId}/' + rev + '/list').then(r => r.text()); if (t && t !== 'null') { console.log('found timing for revision', rev); return t; } } console.log('Songsterr has no video timing for this song'); return 'null'; })())`;
+        },
+
+        async submitPastedTiming() {
+            try {
+                this.pastingTiming = true;
+                const res = await fetch(baseURL + `/api/tab/${this.tabID}/songsterr-points`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ json: this.pastedTiming }),
+                });
+                await checkFetch(res);
+                this.pastedTiming = "";
+                notify({ text: "Songsterr timing saved.", type: "success" });
+                await this.loadSongsterrSources();
+            } catch (e) {
+                generalError(e);
+            } finally {
+                this.pastingTiming = false;
             }
         },
 
@@ -917,6 +964,20 @@ export default defineComponent({
                 <div class="text-secondary small mb-1" v-if="bestSongsterrSource && (songsterrSources.sources || []).length > 1">Other Songsterr recordings</div>
                 <div v-if="songsterrSources.error" class="alert alert-warning">
                     Couldn't get Songsterr's own recording: {{ songsterrSources.error }}
+                    <details v-if="/403|429/.test(songsterrSources.error)" class="small mt-2">
+                        <summary>Still blocked? Let your own browser fetch it</summary>
+                        <ol class="mt-1 mb-1 ps-3">
+                            <li>Open <a :href="tab.songsterr?.url || `https://www.songsterr.com/a/wsa/-s${songsterrSources.songId}`" target="_blank">this song on songsterr.com</a> and wait for it to load.</li>
+                            <li>Open the browser console (⌥⌘J on a Mac, Ctrl+Shift+J elsewhere), paste this line and press Enter. It tries this tab's revision, then the song's latest, and copies the timing if either has it:
+                                <pre class="mb-1 user-select-all" style="white-space: pre-wrap">{{ timingSnippet() }}</pre>
+                            </li>
+                            <li>Paste it here:</li>
+                        </ol>
+                        <textarea v-model="pastedTiming" class="form-control form-control-sm mb-1" rows="2" placeholder="[{&quot;videoId&quot;: …"></textarea>
+                        <button class="btn btn-sm btn-primary" :disabled="!pastedTiming.trim() || pastingTiming" @click.prevent="submitPastedTiming()">
+                            {{ pastingTiming ? "Saving…" : "Use this timing" }}
+                        </button>
+                    </details>
                     <div v-if="/403|429/.test(songsterrSources.error)" class="small mt-1">
                         Songsterr is blocking this computer's requests. Open songsterr.com in your browser, pass its quick check, and paste the
                         Cookie header into <router-link to="/settings">Settings</router-link> (Songsterr cookie); then reload this page.
@@ -959,34 +1020,6 @@ export default defineComponent({
 
             <div class="mb-5">
                 <h3 class="mb-5">Audio files</h3>
-
-                <div v-if="songsterrSources && songsterrSources.available" class="sync-mode-switch mb-4">
-                    <div class="text-secondary small mb-1">Sync method</div>
-                    <div class="btn-group" role="group" aria-label="Sync method">
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            :class="syncMode === 'songsterr' ? 'btn-primary' : 'btn-outline-secondary'"
-                            @click="syncMode = 'songsterr'"
-                        >
-                            Songsterr exact
-                        </button>
-                        <button
-                            type="button"
-                            class="btn btn-sm"
-                            :class="syncMode === 'manual' ? 'btn-primary' : 'btn-outline-secondary'"
-                            @click="syncMode = 'manual'"
-                        >
-                            Manual / auto
-                        </button>
-                    </div>
-                    <div v-if="syncMode === 'songsterr'" class="text-muted small mt-1">
-                        Using Songsterr's measure-by-measure timing. Pick a source in the panel above to (re)apply it.
-                    </div>
-                    <div v-else class="text-muted small mt-1">
-                        Choose Simple or Advanced sync for each audio file.
-                    </div>
-                </div>
 
                 <details class="mb-4" :open="!bestSongsterrSource">
                     <summary class="mb-2 text-secondary">
@@ -1075,14 +1108,12 @@ export default defineComponent({
                             <SyncBadge class="ms-2" :accuracy="audio.syncAccuracy" />
                         </div>
                         <div class="info">
-                            <SyncOptions
-                                v-if="syncMode === 'manual'"
-                                :syncMethod="audio.syncMethod"
-                                :simpleSync="audio.simpleSync"
-                                :advancedSync="audio.advancedSync"
-                                @update:syncMethod="audio.syncMethod = $event"
-                                @update:simpleSync="audio.simpleSync = $event"
-                                @update:advancedSync="audio.advancedSync = $event"
+                            <SyncPicker
+                                :tabId="tabID"
+                                :audio="audio"
+                                :key="audio.filename + JSON.stringify(audio.syncAccuracy || '') + audio.simpleSync + (audio.advancedSync || '').length"
+                                @save="saveSync(audio, $event)"
+                                @applied="load()"
                             />
                             <div v-if="!isSeparatedStem(audio.filename)">
                                 <div class="btn-group mb-3">
@@ -1127,25 +1158,6 @@ export default defineComponent({
                                     </div>
                                 </div>
                             </div>
-                            <button
-                                v-if="syncMode === 'manual'"
-                                class="btn btn-outline-primary me-2"
-                                @click.prevent="autoSync(audio, 'simple')"
-                                :disabled="autoSyncingFilename !== null"
-                                title="Offset-only sync (fast; best for most songs)"
-                            >
-                                {{ autoSyncingFilename === audio.filename ? "Syncing..." : "Simple Sync" }}
-                            </button>
-                            <button
-                                v-if="syncMode === 'manual'"
-                                class="btn btn-outline-primary me-2"
-                                @click.prevent="autoSync(audio, 'advanced')"
-                                :disabled="autoSyncingFilename !== null"
-                                title="Tempo-scale + per-bar drift sync (for songs whose tab BPM is rounded)"
-                            >
-                                {{ autoSyncingFilename === audio.filename ? "Syncing..." : "Advanced Sync" }}
-                            </button>
-                            <button v-if="syncMode === 'manual'" class="btn btn-primary" @click.prevent="saveAudio(audio)">Save</button>
                             <a
                                 class="btn btn-outline-secondary ms-2"
                                 :href="exportGpUrl(audio)"
