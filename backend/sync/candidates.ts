@@ -10,7 +10,7 @@ import type { SyncAccuracy } from "../zod.ts";
  * The work is in sync/worker/candidates.py; this runs it on a tab's own timeline.
  */
 
-export type CandidateId = "none" | "engine-simple" | "engine-advanced" | "warp";
+export type CandidateId = "none" | "engine-simple" | "engine-advanced" | "warp" | "drums";
 
 export interface Candidate {
     id: CandidateId;
@@ -19,7 +19,7 @@ export interface Candidate {
     advancedSync: string;
     recommended: boolean;
     engineZ?: number;
-    detail?: { offsetMs?: number; scale?: number; chromaZ?: number; biggestNudgeMs?: number };
+    detail?: { offsetMs?: number; scale?: number; chromaZ?: number; peakZ?: number; biggestNudgeMs?: number; snareHits?: number; kickHits?: number };
     metrics: { hitRate: number; chance: number; driftMs: number; spreadMs: number; biasMs: number; barsPastEnd: number; level: "good" | "fair" | "poor" };
     /** The standard score of the lining up against chance, over the onsets judged: what the badge reports */
     z: number;
@@ -29,6 +29,8 @@ export interface CandidateReport {
     candidates: Candidate[];
     durationSeconds: number;
     onsetsJudged: number;
+    /** What every method was judged on: the tab's snare and kick hits when it has a drum track, else all its onsets */
+    judgedOn: "drums" | "onsets";
     tabBpm: number;
     hasRepeats: boolean;
 }
@@ -68,8 +70,8 @@ export async function syncCandidates(tabId: string, filename: string): Promise<C
 }
 
 /** What to record beside a saved sync so the badge can say how it was measured. */
-export function accuracyOf(c: Candidate): SyncAccuracy {
-    return { level: c.metrics.level, z: c.z, method: c.id, hitRate: c.metrics.hitRate, chance: c.metrics.chance, driftMs: c.metrics.driftMs };
+export function accuracyOf(c: Candidate, judgedOn: "drums" | "onsets" = "onsets"): SyncAccuracy {
+    return { level: c.metrics.level, z: c.z, method: c.id, hitRate: c.metrics.hitRate, chance: c.metrics.chance, driftMs: c.metrics.driftMs, basis: judgedOn };
 }
 
 /** The candidate auto-sync should save: the recommended one, else the best lift over chance (never "none"). */

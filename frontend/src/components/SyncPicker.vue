@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { baseURL } from "../app.js";
 import SyncCheck from "./SyncCheck.vue";
 
@@ -11,6 +11,8 @@ const props = defineProps({
     tabId: { type: [String, Number], required: true },
     // { filename, syncMethod, simpleSync (ms), advancedSync (text), syncAccuracy }
     audio: { type: Object, required: true },
+    // How the last save went: { state: "saving" | "loaded" | "failed", at, retried, message }, or null
+    status: { type: Object, default: null },
 });
 const emit = defineEmits(["save", "applied"]);
 
@@ -56,6 +58,15 @@ const OPTIONS = [
         when: "For recordings a little faster or slower than the tab. It still works from drum hits, so it struggles with sparse songs.",
     },
     {
+        id: "drums",
+        title: "Follow the drums",
+        short: "Snare and kick, bar by bar",
+        kind: "auto",
+        needs: "a drum track in the tab",
+        blurb: "New. It finds the snare and the kick in the recording and lines up the tab's snare and kick hits with them, bar by bar. The notes of the other instruments settle which bar is which.",
+        when: "Best for a band with a steady drum kit, rock especially. It does not need the recording to keep perfect time. Judged on the drum hits alone, which is a much stricter test.",
+    },
+    {
         id: "warp",
         title: "Follow the music",
         short: "Follows tempo drift",
@@ -68,6 +79,18 @@ const OPTIONS = [
 const selected = ref(null);
 const manualSeconds = ref((props.audio.simpleSync || 0) / 1000);
 const manualPoints = ref(props.audio.advancedSync || "");
+
+// What is saved on the server, as one value: when it changes (a save, an automatic one, another window) the picker
+// follows it, so the tiles and the manual boxes always show the saved truth and not what they were when the page opened
+const savedSignature = computed(() => [props.audio.syncMethod, props.audio.simpleSync, props.audio.advancedSync, props.audio.syncAccuracy?.method].join("|"));
+watch(savedSignature, () => {
+    selected.value = null;
+    manualSeconds.value = (props.audio.simpleSync || 0) / 1000;
+    manualPoints.value = props.audio.advancedSync || "";
+});
+
+const savedTitle = computed(() => OPTIONS.find((o) => o.id === currentId.value)?.title ?? "Custom");
+const statusTime = computed(() => (props.status?.at ? new Date(props.status.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""));
 const report = ref(null);
 const analysing = ref(false);
 const error = ref("");
@@ -128,7 +151,7 @@ async function analyse() {
 function save() {
     const o = option.value;
     const c = chosenCandidate.value;
-    const accuracy = c ? { level: c.metrics.level, z: c.z, method: c.id, hitRate: c.metrics.hitRate, chance: c.metrics.chance, driftMs: c.metrics.driftMs } : undefined;
+    const accuracy = c ? { level: c.metrics.level, z: c.z, method: c.id, hitRate: c.metrics.hitRate, chance: c.metrics.chance, driftMs: c.metrics.driftMs, basis: report.value?.judgedOn } : undefined;
     if (o.kind === "auto") {
         emit("save", { syncMethod: c.syncMethod, simpleSync: c.simpleSync, advancedSync: c.advancedSync, syncAccuracy: accuracy });
     } else if (o.id === "none") {
@@ -144,6 +167,8 @@ const pct = (x) => `${Math.round(x * 100)}%`;
 const levelWords = { good: "Good", fair: "Fair", poor: "Low" };
 const manual = OPTIONS.filter((o) => o.kind !== "auto");
 const automatic = OPTIONS.filter((o) => o.kind === "auto");
+// A measured method that came back with nothing: the tab does not have what it needs
+const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
 </script>
 
 <template>
@@ -156,12 +181,25 @@ const automatic = OPTIONS.filter((o) => o.kind === "auto");
                     title="Each automatic method can be measured on this recording. They are all scored on the same notes: the share that line up with the recording against the share that would by chance, and how far the error drifts between sections. Nothing is saved until you press Use this sync."
                 >?</span>
             </h4>
-            <span v-if="analysing" class="busy">Listening to the whole recording four ways, about a minute…</span>
+            <span v-if="analysing" class="busy">Listening to the whole recording every way, about a minute…</span>
             <button class="btn btn-sm btn-primary" :disabled="analysing" @click.prevent="analyse()">
                 {{ analysing ? "Measuring…" : report ? "Measure again" : "Measure the automatic methods" }}
             </button>
         </div>
         <div v-if="error" class="alert alert-warning py-1 my-1">{{ error }}</div>
+
+        <!-- The result of the last save, read back from the server -->
+        <div v-if="status" class="saved-status" :class="status.state" role="status">
+            <template v-if="status.state === 'saving'">Saving this sync…</template>
+            <template v-else-if="status.state === 'loaded'">
+                <strong>✓ Sync approach loaded: {{ savedTitle }}.</strong>
+                Saved at {{ statusTime }}<template v-if="status.retried"> (it took a second try)</template>. The song page uses it the next time it opens.
+            </template>
+            <template v-else>
+                <strong>✗ That sync did not stay saved.</strong>
+                {{ status.message || "The server returned the old one, even after trying again." }} Choose it again, and check the saved tile below.
+            </template>
+        </div>
 
         <div class="group-label">Set it yourself</div>
         <div class="tiles" role="radiogroup" aria-label="Sync method">
@@ -182,9 +220,12 @@ const automatic = OPTIONS.filter((o) => o.kind === "auto");
                 </span>
                 <span class="short">{{ o.short }}</span>
                 <span v-if="candidate(o.id)" class="nums"><span class="level" :class="candidate(o.id).metrics.level">{{ levelWords[candidate(o.id).metrics.level] }}</span> {{ pct(candidate(o.id).metrics.hitRate) }} line up · {{ candidate(o.id).metrics.driftMs }} ms drift</span>
+                <span v-else-if="unavailable(o)" class="nums dim">needs {{ o.needs }}</span>
                 <span v-else class="nums dim">not measured</span>
             </button>
         </div>
+
+        <div v-if="report" class="basis dim">Every method is scored on {{ report.judgedOn === "drums" ? "the tab's snare and kick hits, the ones it was not fitted to" : "the tab's onsets it was not fitted to" }}.</div>
 
         <div class="chosen">
             <div class="about">
@@ -193,6 +234,7 @@ const automatic = OPTIONS.filter((o) => o.kind === "auto");
                 <span v-if="chosenCandidate" class="detail">
                     Lines up {{ pct(chosenCandidate.metrics.hitRate) }} (chance {{ pct(chosenCandidate.metrics.chance) }}), drift {{ chosenCandidate.metrics.driftMs }} ms, spread {{ chosenCandidate.metrics.spreadMs }} ms<template v-if="chosenCandidate.detail?.offsetMs !== undefined">, starts at {{ (chosenCandidate.detail.offsetMs / 1000).toFixed(2) }} s</template><template v-if="chosenCandidate.detail?.scale && chosenCandidate.detail.scale !== 1">, tempo ×{{ chosenCandidate.detail.scale }}</template><template v-if="chosenCandidate.metrics.barsPastEnd">, <span class="text-warning">{{ chosenCandidate.metrics.barsPastEnd }} bars past the end</span></template>.
                 </span>
+                <span v-else-if="unavailable(option)" class="detail dim">Not available for this tab: it needs {{ option.needs }}.</span>
                 <span v-else-if="option?.kind === 'auto'" class="detail dim">Measure first: this method needs the recording analysed.</span>
             </div>
             <button class="btn btn-primary use" :disabled="!canSave" @click.prevent="save()">Use this sync</button>
@@ -362,6 +404,30 @@ const automatic = OPTIONS.filter((o) => o.kind === "auto");
     &.poor {
         background: #f85149;
     }
+}
+
+.saved-status {
+    margin: 6px 0 2px;
+    padding: 5px 9px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+
+    &.saving {
+        background: rgba(210, 153, 34, 0.15);
+    }
+
+    &.loaded {
+        background: rgba(63, 185, 80, 0.15);
+    }
+
+    &.failed {
+        background: rgba(248, 81, 73, 0.18);
+    }
+}
+
+.basis {
+    margin-top: 6px;
+    font-size: 0.72rem;
 }
 
 .chosen {

@@ -222,13 +222,43 @@ function settleAnchor() {
 watch([currentIndex, cards, highwayWidth], settleAnchor, { immediate: true });
 const viewX = computed(() => cards.value[Math.min(anchorIndex.value, cards.value.length - 1)]?.x ?? 0);
 
+// The song position hands over to the next bar a little before it has reached the end of the last one (the beat event
+// that starts the new bar arrives ahead of the player's own position), so a fill paced to the chord's true end
+// stops short. Each time a chord changes by playing on, how many ticks short the position ran out is noted, and the
+// fill is paced to the end of the chord less that.
+const MAX_LEAD = 0.4; // share of a chord the lead may be; more than this is a jump, not a handover
+const endLead = ref(0);
+let lastTick = null;
+let lastIndex = -1;
+let continuous = false;
+watch(
+    () => [currentIndex.value, currentTick.value],
+    ([index, tick]) => {
+        const card = cards.value[lastIndex];
+        if (index === lastIndex + 1 && continuous && card && lastTick !== null) {
+            const span = Math.max(1, card.endTick - card.startTick);
+            const missing = Math.max(0, card.endTick - lastTick);
+            if (missing < MAX_LEAD * span) {
+                endLead.value = endLead.value === 0 ? missing : endLead.value * 0.7 + missing * 0.3;
+            }
+        }
+        // Playing on, as opposed to a seek: the position moved forward by less than a beat
+        const beat = bars.value[props.position.bar]?.ticksPerBeat ?? 960;
+        continuous = lastTick !== null && tick >= lastTick && tick - lastTick < beat;
+        lastTick = tick;
+        lastIndex = index;
+    },
+);
+
 // How much of the current chord has been played, 0..1: drives the fill across its card
 const chordProgress = computed(() => {
     const card = cards.value[currentIndex.value];
     if (!card) {
         return 0;
     }
-    return Math.min(1, Math.max(0, (currentTick.value - card.startTick) / Math.max(1, card.endTick - card.startTick)));
+    const span = Math.max(1, card.endTick - card.startTick);
+    const paced = Math.max(1, span - Math.min(endLead.value, MAX_LEAD * span));
+    return Math.min(1, Math.max(0, (currentTick.value - card.startTick) / paced));
 });
 
 const trackMax = computed(() => (cards.value.length ? cards.value[cards.value.length - 1].x : 0));

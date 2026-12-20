@@ -62,6 +62,11 @@ const symbols = {
         color: DEGREE_COLORS[2],
         svg: `<path d="M3 8h18M3 12h18M3 16h18M9 5v14M15 5v14"/><circle cx="12" cy="8" r="1.9" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.9" fill="currentColor" stroke="none"/><circle cx="6" cy="16" r="1.9" fill="currentColor" stroke="none"/>`,
     },
+    parts: {
+        color: DEGREE_COLORS[1],
+        // two staves, with an arrow passing from one to the other
+        svg: `<path d="M3 6h12M3 10h12M3 14h12M9 18h12"/><path d="M15 6l5 4-5 4"/>`,
+    },
     perform: {
         color: GOLD,
         svg: `<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>`,

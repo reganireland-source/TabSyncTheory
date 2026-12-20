@@ -90,3 +90,34 @@ So refining is a real gain on three songs, a small one on one, and no gain on Es
 5. **Interpolate the playback clock** and use `outputLatency` (findings 10, 11).
 6. **Use more of the recording than the drums**: a bass or full-mix chroma alignment (dynamic time warping against the tab) follows tempo wander where drum onsets are weak, which is the ballad case.
 7. **Build a benchmark from your library.** Songs imported from Songsterr whose exact sync works are ground truth: run auto-sync on them and compare bar by bar. More songs, especially live recordings and ballads, make this much more informative, and a few with repeat signs would let me test finding 9.
+
+## Follow the drums (added after Nightrain)
+
+Nightrain is a steady 4/4 rock song and scored "low", which exposed two problems.
+
+1. **The measure was too easy to pass by luck.** A busy song has a note every 100 ms, so a 30 ms window catches about a third of its onsets whatever the sync. "Do nothing" scored the same as a sync that was 100 ms out. With a drum track, every method is now judged on the tab's **snare and kick hits** only, each against a snare or kick peak found in the recording (`sync/worker/drum_sync.py`, `Drums.measure`). Doing nothing scores exactly chance on it (0.376 against 0.375 on Nightrain), so the lift above chance means something.
+2. **The old methods fit every onset, hi-hats included.** The warp also tracks the notes' pitches, which wander on a distorted guitar. The drum method finds the snare (2.5 to 9 kHz) and kick (35 to 130 Hz) in the audio, fits a line to the tab's hits, then refines bar by bar on those alone.
+
+What did not work, and why it is not in the code:
+- Letting the drums choose the global line on their own. A repeating loop fits as well a few beats or bars away, and "stupid song" landed six beats off.
+- Voting with the notes of the other instruments, or with where the drums come in and drop out: both added noise.
+- So the general engine's line decides which bar is which, and the drums only place it to the millisecond (a quarter second and about 1% tempo either side). Several lines are refined and the one that fits the drums best is kept.
+
+A drum fit is only offered when it lifts above chance by at least 0.25 on hits it was not fitted to. Where guitars muddy the snare and kick (stupid song, Yellow Ledbetter, Estranged, Angie) it is left out and the other methods are judged on all onsets as before.
+
+| Song | Best before (drum-hit hit rate) | Follow the drums |
+|---|---|---|
+| Nightrain | 0.49 (engine advanced) | 0.84 |
+| The Darkness | 0.64 (one shift) | 0.94 |
+| Last Goodbye | 0.65 | 0.93 |
+| May Ninth | 0.48 | 0.82 |
+| Brothers in Arms | 0.43 | 0.78 to 0.86 |
+
+## Sync choices that did not stick
+
+Three ways a chosen sync could be undone, now closed:
+- An automatic sync that was still measuring (about a minute) saved its result after a newer choice. It now compares what is saved when it finishes with what was saved when it started, and leaves a newer choice alone.
+- The Simple tile's seconds box was filled in once when the picker opened. The picker now follows the saved sync.
+- The song page saved the sync it had loaded whenever the offset watcher fired, which could undo a sync saved from another window. It now reads the server first and refuses to overwrite a different one, and says so when it is brought back to the front.
+
+Every save is also read back from the server, tried once more if it did not stay, and reported in the picker ("Sync approach loaded: Follow the drums").

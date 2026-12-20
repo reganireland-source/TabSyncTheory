@@ -31,9 +31,11 @@ import IconToggle from "../components/IconToggle.vue";
 import FretboardWidget from "../components/FretboardWidget.vue";
 import SyncBadge from "../components/SyncBadge.vue";
 import NextLyricWidget from "../components/NextLyricWidget.vue";
+import PartsDialog from "../components/PartsDialog.vue";
 import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
 import { shiftAnalysis, tuningShift } from "../theory/transpose.ts";
+import { normalisePlan, readPartTracks, suggestPlan, trackForBar } from "../theory/parts.ts";
 import { keyUsesFlats } from "../theory/pitch.ts";
 import { noteNamesProfile } from "../note-names.ts";
 import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
@@ -69,7 +71,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget, PartsDialog },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -126,6 +128,14 @@ export default defineComponent({
             // How keys and chords are named when the guitar is not in standard tuning: "shapes" (as a guitarist plays them,
             // as if in standard tuning) or "concert" (as they sound). Always starts as shapes.
             keyView: "shapes",
+            // Parts: which track the tab shows in each bar. mode is "off" (stay on the picked track), "auto" (the
+            // suggestion) or "custom" (one of the saved custom parts).
+            parts: { mode: "off", customId: null, custom: [] },
+            // How many lines the Next Lyric widget shows (1 to 4)
+            nextLyricLines: 2,
+            partInfo: [],
+            partSwitching: false,
+            showParts: false,
             // Whether the fretboard shows the CAGED shapes
             fretCaged: localStorage.getItem("fretCaged") !== "off",
             fretLabels: ["degree", "note", "both"].includes(localStorage.getItem("fretLabels")) ? localStorage.getItem("fretLabels") : "degree",
@@ -175,6 +185,8 @@ export default defineComponent({
             },
             setting: {},
             simpleSyncSecond: -1,
+            // The sync this page loaded for the audio, to tell whether a different one has been saved since (another window)
+            audioBaseline: "",
             toolbarAutoHide: false,
             isInitializingAudio: false, // Flag to prevent sync point clearing during audio init
         };
@@ -205,7 +217,7 @@ export default defineComponent({
             void this.selectedTrack;
             void this.analysis;
             const tracks = this.api?.score?.tracks ?? [];
-            const stringed = (track) => !track.staves[0]?.isPercussion && track.staves[0]?.tuning?.length;
+            const stringed = (track) => !track.staves?.[0]?.isPercussion && track.staves?.[0]?.tuning?.length;
             const track = stringed(tracks[this.selectedTrack] ?? {}) ? tracks[this.selectedTrack] : tracks.find((t) => t.staves[0]?.tuning?.length === 6);
             const staff = track?.staves[0];
             return tuningShift(this.soundingStrings(staff), staff?.capo || 0);
@@ -214,6 +226,22 @@ export default defineComponent({
         // The shift in force for the names on screen
         viewShift() {
             return this.keyView === "shapes" ? this.tuningShiftValue : 0;
+        },
+
+        // The suggested plan: worked out from the track names and what each track plays
+        partSuggestion() {
+            return suggestPlan(this.partInfo);
+        },
+
+        // The plan being followed now, or null when the tab stays on the picked track
+        activePlan() {
+            if (this.parts.mode === "auto") {
+                return this.partSuggestion?.plan ?? null;
+            }
+            if (this.parts.mode === "custom") {
+                return this.parts.custom.find((c) => c.id === this.parts.customId)?.plan ?? null;
+            }
+            return null;
         },
 
         // The analysis with keys and chords named in the chosen view. Colours always use the sounding analysis.
@@ -279,6 +307,13 @@ export default defineComponent({
     },
 
     watch: {
+        // Parts: show the track the plan names for the bar being played
+        "playPos.bar"() {
+            this.followParts();
+        },
+        activePlan() {
+            this.followParts();
+        },
         async simpleSyncSecond(newVal, oldVal) {
             if (!this.api) {
                 return;
@@ -542,6 +577,15 @@ export default defineComponent({
             }
             this.crossCheckKey = this.getConfig("crossCheckKey", true);
             try {
+                const lines = Number(localStorage.getItem("nextLyricLines"));
+                if (Number.isInteger(lines) && lines >= 1 && lines <= 4) {
+                    this.nextLyricLines = lines;
+                }
+            } catch (e) {
+                // keep two
+            }
+            this.parts = { mode: "off", customId: null, custom: [], ...this.getConfig("parts", {}) };
+            try {
                 const saved = JSON.parse(localStorage.getItem("noteColorModes") ?? "{}");
                 this.colorTab = saved.tab ?? this.colorTab;
                 this.colorNotes = saved.notes ?? this.colorNotes;
@@ -572,6 +616,7 @@ export default defineComponent({
             await this.load(trackID);
 
             window.addEventListener("keydown", this.keyEvents);
+            document.addEventListener("visibilitychange", this.checkSyncCurrent);
 
             // Close open lists when clicking outside
             this._onDocumentClick = (e) => {
@@ -614,6 +659,7 @@ export default defineComponent({
         console.log("Before unmount");
         this.destroyContainer();
         window.removeEventListener("keydown", this.keyEvents);
+        document.removeEventListener("visibilitychange", this.checkSyncCurrent);
 
         if (this._onDocumentClick) {
             window.removeEventListener("click", this._onDocumentClick);
@@ -1341,10 +1387,12 @@ export default defineComponent({
                     });
 
                     this.selectedTrack = trackID;
+                    this.partInfo = markRaw(readPartTracks(score, this.tracks.map((t) => t.name)));
 
                     this.enableBackingTrack = this.hasBackingTrack();
 
                     this.ready = true;
+                    this.followParts();
                     resolve(trackID);
                 });
 
@@ -1736,7 +1784,7 @@ export default defineComponent({
             this.hiddenItems = (saved?.hidden ?? []).map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h }));
             this.layout = saved
                 ? sanitizeLayout(saved.widgets.map((w) => ({ i: w.id, x: w.x, y: w.y, w: w.w, h: w.h })), this.layoutMode)
-                : defaultLayout(this.layoutMode);
+                : this.defaultLayoutForLines();
         },
 
         // Switch between the learn and perform layouts. Anything not yet saved is saved to the layout it was made in first.
@@ -1813,7 +1861,7 @@ export default defineComponent({
             await fetch(baseURL + `/api/tab/${this.tabID}/layout?mode=${this.layoutMode}`, { method: "DELETE", credentials: "include" });
             this.hasSavedLayout = false;
             this.hiddenItems = [];
-            this.layout = defaultLayout(this.layoutMode);
+            this.layout = this.defaultLayoutForLines();
         },
 
         // Jump the recording (and so the tab cursor) to a time in seconds
@@ -1935,6 +1983,7 @@ export default defineComponent({
             for (const audio of this.audioList) {
                 if (audio.filename === filename) {
                     this.audio = audio;
+                    this.audioBaseline = this.syncSignature(audio);
                     syncMethod = audio.syncMethod;
                     syncData = audio.syncMethod === "advanced" ? audio.advancedSync : audio.simpleSync;
 
@@ -2391,10 +2440,15 @@ export default defineComponent({
          * @param trackID
          * @returns {Promise<void>}
          */
-        async changeTrack(trackID) {
+        async changeTrack(trackID, { follow = false } = {}) {
             const fromDrum = this.isDrum();
             this.selectedTrack = trackID;
             const isDrum = this.isDrum();
+
+            // Picking a track by hand ends any part plan: it would only switch straight back
+            if (!follow && this.parts.mode !== "off") {
+                this.setParts({ ...this.parts, mode: "off", customId: null });
+            }
 
             // If switching from/to drum track, need to re-render the whole score
             // Due to the bug that Drum is not able to render in Tab View
@@ -2402,15 +2456,75 @@ export default defineComponent({
                 await this.load(trackID);
             } else {
                 this.api.renderTracks([this.api.score.tracks[trackID]]);
-                this.setConfig("trackID", trackID);
+                // A change made by following a plan is not the track the user picked, so it is not remembered
+                if (!follow) {
+                    this.setConfig("trackID", trackID);
+                }
             }
 
-            // A practice range is tied to the previous instrument's bars, so it
-            // must not carry over to the newly selected track.
-            this.api.playbackRange = null;
-            this.api.clearPlaybackRangeHighlight();
+            // Following a plan keeps the practice range: the bars are the same in every track
+            if (!follow) {
+                // A practice range is tied to the previous instrument's bars, so it
+                // must not carry over to the newly selected track.
+                this.api.playbackRange = null;
+                this.api.clearPlaybackRangeHighlight();
 
-            this.closeAllList();
+                this.closeAllList();
+            }
+        },
+
+        // The starting layout, with Next Lyric as tall as its chosen number of lines needs (the default is made for two)
+        defaultLayoutForLines() {
+            const extra = (this.nextLyricLines - 2) * 2;
+            return defaultLayout(this.layoutMode).map((item) => (item.i === "nextLyric" ? { ...item, h: Math.max(3, item.h + extra) } : item));
+        },
+
+        // Next Lyric shows 1 to 4 lines. The widget grows or shrinks with it, two grid rows a line, and the widgets
+        // around it are pushed down or pulled up by the grid.
+        setNextLyricLines(lines) {
+            const next = Math.min(4, Math.max(1, Math.round(lines)));
+            const change = next - this.nextLyricLines;
+            this.nextLyricLines = next;
+            try {
+                localStorage.setItem("nextLyricLines", String(next));
+            } catch (e) {
+                // not remembered, still applied
+            }
+            const def = getWidgetDef("nextLyric");
+            const resize = (item) => ({ ...item, h: Math.max(def.minH, item.h + change * 2) });
+            this.layout = this.layout.map((item) => (item.i === "nextLyric" ? resize(item) : item));
+            // A hidden one comes back at the new size too
+            this.hiddenItems = this.hiddenItems.map((item) => (item.i === "nextLyric" ? resize(item) : item));
+            if (change !== 0) {
+                this.saveLayout();
+            }
+        },
+
+        // Save the parts settings for this song (this browser, like the other per-song view settings)
+        setParts(parts) {
+            const barCount = this.api?.score?.masterBars.length ?? 0;
+            const valid = this.partInfo.map((t) => t.index);
+            this.parts = {
+                mode: parts.mode,
+                customId: parts.customId ?? null,
+                custom: parts.custom.map((c) => ({ id: c.id, name: c.name, plan: normalisePlan(c.plan, barCount, valid) })),
+            };
+            this.setConfig("parts", this.parts);
+        },
+
+        // Show the track the plan names for the bar being played, when it is not the one on screen
+        followParts() {
+            if (!this.api?.score || !this.activePlan || this.partSwitching) {
+                return;
+            }
+            const want = trackForBar(this.activePlan, this.playPos.bar, this.selectedTrack);
+            if (want === this.selectedTrack || !this.api.score.tracks[want]) {
+                return;
+            }
+            this.partSwitching = true;
+            this.changeTrack(want, { follow: true }).finally(() => {
+                this.partSwitching = false;
+            });
         },
 
         showList(type) {
@@ -2542,7 +2656,41 @@ export default defineComponent({
             }
         },
 
+        syncSignature(audio) {
+            return audio ? JSON.stringify([audio.syncMethod, audio.simpleSync, (audio.advancedSync || "").trim()]) : "";
+        },
+
+        // The sync saved on the server for this recording now, or null if it cannot be read
+        async savedSyncSignature(filename) {
+            try {
+                const res = await fetch(baseURL + `/api/tab/${this.tabID}`, { credentials: "include" });
+                const data = await res.json();
+                const saved = (data.audioList ?? []).find((a) => a.filename === filename);
+                return saved ? this.syncSignature(saved) : null;
+            } catch (e) {
+                return null;
+            }
+        },
+
+        // Back in this window after being away: has another window saved a different sync?
+        async checkSyncCurrent() {
+            if (document.visibilityState !== "visible" || !this.audio?.filename || !this.audioBaseline) {
+                return;
+            }
+            const saved = await this.savedSyncSignature(this.audio.filename);
+            if (saved !== null && saved !== this.audioBaseline) {
+                notify({ text: "A different sync was saved for this recording. Reload this page to use it.", type: "warning" });
+            }
+        },
+
         async saveAudio() {
+            // This page holds the sync it loaded. If another window has saved a different one since, writing this
+            // page's copy would undo it, so it is left alone.
+            const saved = await this.savedSyncSignature(this.audio.filename);
+            if (saved !== null && saved !== this.audioBaseline) {
+                notify({ text: "A newer sync was saved elsewhere, so this change was not saved. Reload the page to use the newer one.", type: "warning" });
+                return;
+            }
             let res;
             try {
                 res = await fetch(baseURL + `/api/tab/${this.tabID}/audio/${this.audio.filename}`, {
@@ -2559,6 +2707,7 @@ export default defineComponent({
                 });
 
                 await checkFetch(res);
+                this.audioBaseline = this.syncSignature(this.audio);
             } catch (e) {
                 generalError(e);
             }
@@ -2615,12 +2764,24 @@ export default defineComponent({
             :note-names="noteNames"
             :tuning-shift="tuningShiftValue"
             :key-view="keyView"
+            :parts-on="parts.mode !== 'off'"
+            @open-parts="showParts = true"
             @update:key-view="setKeyView"
             @toggle-chords-on-tab="toggleChordsOnTab()"
             @toggle-note-names="toggleNoteNames()"
             @update:mode="setLayoutMode"
             @toggle="toggleWidget"
             @reset="resetLayout()"
+        />
+
+        <PartsDialog
+            v-model="showParts"
+            :tracks="partInfo"
+            :bar-count="api?.score?.masterBars.length ?? 0"
+            :suggestion="partSuggestion"
+            :parts="parts"
+            :current-bar="playPos.bar"
+            @update:parts="setParts"
         />
 
         <WidgetGrid
@@ -2663,7 +2824,7 @@ export default defineComponent({
                 />
             </template>
             <template #nextLyric>
-                <NextLyricWidget :tab-id="String(tabID)" :time='currentAudio.startsWith("audio-") ? mediaTime : null' />
+                <NextLyricWidget :tab-id="String(tabID)" :time='currentAudio.startsWith("audio-") ? mediaTime : null' :lines="nextLyricLines" @update:lines="setNextLyricLines" />
             </template>
             <template #fretboard>
                 <FretboardWidget

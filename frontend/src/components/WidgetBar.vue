@@ -16,8 +16,10 @@ defineProps({
     tuningShift: { type: Number, default: 0 },
     // How keys and chords are named: "shapes" (as played) or "concert" (as heard)
     keyView: { type: String, default: "shapes" },
+    // A part plan is steering which track the tab shows
+    partsOn: { type: Boolean, default: false },
 });
-const emit = defineEmits(["toggle", "reset", "update:mode", "update:keyView", "toggleChordsOnTab", "toggleNoteNames"]);
+const emit = defineEmits(["openParts", "toggle", "reset", "update:mode", "update:keyView", "toggleChordsOnTab", "toggleNoteNames"]);
 </script>
 
 <template>
@@ -55,6 +57,11 @@ const emit = defineEmits(["toggle", "reset", "update:mode", "update:keyView", "t
             >
                 <SymbolIcon :name="def.id" :size="28" />
                 <span class="cap">{{ def.title }}</span>
+            </button>
+            <!-- Which track the tab shows, bar by bar: opens a dialog -->
+            <button class="icon" :class="{ on: partsOn }" title="Parts: choose which track the tab shows, and when it changes (lead to solo and back)" @click="emit('openParts')">
+                <SymbolIcon name="parts" :size="28" />
+                <span class="cap">Parts</span>
             </button>
         </div>
 

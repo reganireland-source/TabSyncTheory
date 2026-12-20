@@ -36,6 +36,8 @@ export default defineComponent({
             separateJob: null,
             separatePollTimer: null,
             autoSyncingFilename: null,
+            // Per recording: how its last sync save went ({ state: "saving" | "loaded" | "failed", at, retried })
+            syncStatus: {},
             audioSearchQuery: "",
             spotifyResults: [],
             youtubeResults: [],
@@ -123,10 +125,22 @@ export default defineComponent({
         },
         // A YouTube link in any common form -> its canonical watch URL, or an error
         youtubeWatchUrl(input) {
-            const url = new URL(input.trim());
+            const text = input.trim();
+            let url;
+            try {
+                url = new URL(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);
+            } catch {
+                throw new Error("That does not look like a YouTube video link.");
+            }
             const host = url.hostname.replace(/^(www|m|music)\./, "");
-            const id = host === "youtu.be" ? url.pathname.slice(1) : host === "youtube.com" ? url.searchParams.get("v") : null;
-            if (!id) {
+            const [first, second] = url.pathname.split("/").filter(Boolean);
+            let id = null;
+            if (host === "youtu.be") {
+                id = first; // youtu.be/ID, as Songsterr gives it
+            } else if (host === "youtube.com") {
+                id = ["shorts", "embed", "live", "v"].includes(first) ? second : url.searchParams.get("v");
+            }
+            if (!id || !/^[\w-]{11}$/.test(id)) {
                 throw new Error("That does not look like a YouTube video link.");
             }
             return `https://www.youtube.com/watch?v=${id}`;
@@ -266,18 +280,37 @@ export default defineComponent({
         },
 
         // Save the sync chosen in the picker for one recording
+        // Save a sync choice, then read it back from the server to be sure it was kept. A choice that did not stick is
+        // tried once more; whichever way it ends, the picker says so plainly (syncStatus), rather than leaving a
+        // person to find out by opening the tab.
         async saveSync(audio, sync) {
-            try {
-                const res = await fetch(baseURL + `/api/tab/${this.tab.id}/audio/${encodeURIComponent(audio.filename)}`, {
+            const name = audio.filename;
+            const setStatus = (status) => {
+                this.syncStatus = { ...this.syncStatus, [name]: status };
+            };
+            const send = async () => {
+                const res = await fetch(baseURL + `/api/tab/${this.tab.id}/audio/${encodeURIComponent(name)}`, {
                     method: "POST",
                     credentials: "include",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify(sync),
                 });
                 await checkFetch(res);
-                notify({ text: "Sync saved.", type: "success" });
                 await this.load();
+                const now = this.audioList.find((a) => a.filename === name);
+                return !!now && now.syncMethod === sync.syncMethod && now.simpleSync === sync.simpleSync && (now.advancedSync || "").trim() === (sync.advancedSync || "").trim();
+            };
+            try {
+                setStatus({ state: "saving" });
+                let kept = await send();
+                let retried = false;
+                if (!kept) {
+                    retried = true;
+                    kept = await send();
+                }
+                setStatus(kept ? { state: "loaded", at: Date.now(), retried } : { state: "failed", at: Date.now() });
             } catch (e) {
+                setStatus({ state: "failed", at: Date.now(), message: e.message });
                 generalError(e);
             }
         },
@@ -322,6 +355,12 @@ export default defineComponent({
                 });
                 await checkFetch(res);
                 const data = await res.json();
+                if (data.saved === false) {
+                    // Someone chose a sync while this was measuring: theirs is newer, so it was left alone
+                    notify({ text: "You chose a different sync while this was being measured, so your choice was kept.", type: "warning" });
+                    await this.load();
+                    return;
+                }
                 const conf = data.confidenceLevel || "unknown";
                 const parts = [`Auto-sync complete (${data.syncMethod} sync, confidence: ${conf})`];
                 if (data.hasRepeats) {
@@ -888,6 +927,7 @@ export default defineComponent({
                                 :tabId="tabID"
                                 :audio="audio"
                                 :key="audio.filename + JSON.stringify(audio.syncAccuracy || '') + audio.simpleSync + (audio.advancedSync || '').length"
+                                :status="syncStatus[audio.filename] ?? null"
                                 @save="saveSync(audio, $event)"
                                 @applied="load()"
                             />

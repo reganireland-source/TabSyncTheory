@@ -422,7 +422,8 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
                         }
                         const from = beat.playbackStart;
                         const to = Math.min(bar.ticks, beat.playbackStart + beat.playbackDuration);
-                        for (let i = Math.floor(from / sliceTicks); i < count; i++) {
+                        // A grace note can start before its bar: it counts from the bar's first slice
+                        for (let i = Math.max(0, Math.floor(from / sliceTicks)); i < count; i++) {
                             const sliceFrom = i * sliceTicks;
                             const sliceTo = Math.min(bar.ticks, sliceFrom + sliceTicks);
                             const overlap = Math.min(to, sliceTo) - Math.max(from, sliceFrom);

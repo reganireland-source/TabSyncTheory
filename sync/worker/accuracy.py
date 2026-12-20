@@ -111,10 +111,24 @@ def residuals(mapped, peaks, tolerance):
     return diff, np.abs(diff) <= tolerance
 
 
-def report(bars, ref_ms, peaks, sync, params, duration_ms):
+def residuals_typed(mapped, peaks, tolerance, kinds=None):
+    """residuals(), or, when the onsets come in kinds (snare, kick), each kind against the audio's peaks of its own kind.
+    `peaks` is then a dict from kind to peak times."""
+    if kinds is None:
+        return residuals(mapped, peaks, tolerance)
+    diff = np.zeros(len(mapped))
+    hit = np.zeros(len(mapped), dtype=bool)
+    for kind, kind_peaks in peaks.items():
+        sel = kinds == kind
+        if sel.any() and len(kind_peaks):
+            diff[sel], hit[sel] = residuals(mapped[sel], kind_peaks, tolerance)
+    return diff, hit
+
+
+def report(bars, ref_ms, peaks, sync, params, duration_ms, kinds=None):
     positions = bar_positions(bars, sync)
     mapped, bi = map_onsets(ref_ms, bars, positions)
-    diff, hit = residuals(mapped, peaks, params["tolerance"])
+    diff, hit = residuals_typed(mapped, peaks, params["tolerance"], kinds)
     near = np.abs(diff) <= 150.0  # beyond this the nearest peak is a different note, not an error in this one
 
     per_bar = []
@@ -144,7 +158,7 @@ def report(bars, ref_ms, peaks, sync, params, duration_ms):
 
     # What the same onsets would score by luck: shifted well away from where they belong, by amounts that are not a
     # whole beat, so a steady pulse cannot line them up again
-    chance = float(np.mean([residuals(mapped + shift, peaks, params["tolerance"])[1].mean() for shift in (-570.0, -410.0, -250.0, 250.0, 410.0, 570.0)]))
+    chance = float(np.mean([residuals_typed(mapped + shift, peaks, params["tolerance"], kinds)[1].mean() for shift in (-570.0, -410.0, -250.0, 250.0, 410.0, 570.0)]))
 
     overall_close = near
     median = float(np.median(diff[overall_close])) if overall_close.any() else 0.0

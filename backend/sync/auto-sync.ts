@@ -1,5 +1,5 @@
 import * as path from "@std/path";
-import { getTab, getTabFilePath, updateAudio } from "../tab.ts";
+import { getConfigJSON, getTab, getTabFilePath, updateAudio } from "../tab.ts";
 import { dataDir, getSourceDir, getWorkerScriptDir, tabDir } from "../util.ts";
 import { extractTimeline } from "../songsterr/timeline.ts";
 import { resolvePython } from "../tools.ts";
@@ -28,6 +28,14 @@ export interface AutoSyncResult {
     advancedConfidenceZ: number;
     /** Which candidate auto mode saved ("warp", "engine-simple"...) */
     chosen?: string;
+    /** False when nothing was saved because a different sync was saved while this was being measured */
+    saved?: boolean;
+}
+
+/** The sync saved for a recording right now, as one comparable string */
+async function savedSync(tabId: string, filename: string): Promise<string> {
+    const audio = (await getConfigJSON(tabId, true))?.audio.find((a) => a.filename === filename);
+    return JSON.stringify([audio?.syncMethod, audio?.simpleSync, audio?.advancedSync]);
 }
 
 async function workerScriptPath(): Promise<string> {
@@ -72,18 +80,25 @@ export async function autoSyncAudio(
     filename: string,
     method: "auto" | "simple" | "advanced" = "auto",
 ): Promise<AutoSyncResult> {
+    // Measuring takes about a minute. If someone saves a sync meanwhile, theirs is newer than anything found here, so
+    // the result is returned but not saved over it.
+    const before = await savedSync(tabId, filename);
+
     // "auto" tries every method, measures each the same way, and saves the best one; the others run one engine mode
     if (method === "auto") {
         const report = await syncCandidates(tabId, filename);
         const chosen = bestCandidate(report);
         const tab = await getTab(tabId);
-        await updateAudio(tab, filename, {
-            syncMethod: chosen.syncMethod,
-            simpleSync: chosen.simpleSync,
-            advancedSync: chosen.advancedSync,
-            syncAccuracy: accuracyOf(chosen),
-        });
-        await retimeLyrics(tabId, filename);
+        const saved = (await savedSync(tabId, filename)) === before;
+        if (saved) {
+            await updateAudio(tab, filename, {
+                syncMethod: chosen.syncMethod,
+                simpleSync: chosen.simpleSync,
+                advancedSync: chosen.advancedSync,
+                syncAccuracy: accuracyOf(chosen, report.judgedOn),
+            });
+            await retimeLyrics(tabId, filename);
+        }
         const points = chosen.advancedSync.split("\n").filter(Boolean).map((l) => {
             const [, bar, , ms] = l.split(/\s+/);
             return { bar: Number(bar), ms: Number(ms) };
@@ -103,6 +118,7 @@ export async function autoSyncAudio(
             simpleConfidenceZ: report.candidates.find((c) => c.id === "engine-simple")?.z ?? 0,
             advancedConfidenceZ: report.candidates.find((c) => c.id === "warp")?.z ?? 0,
             chosen: chosen.id,
+            saved,
         };
     }
 
@@ -189,12 +205,15 @@ export async function autoSyncAudio(
     // left out rather than guessed.
     const syncAccuracy = SyncAccuracySchema.safeParse({ level: result.confidenceLevel, z: result.confidenceZ }).data;
 
-    await updateAudio(tab, filename, {
-        syncMethod: useSimple ? "simple" : "advanced",
-        simpleSync: useSimple ? result.simpleSync! : 0,
-        advancedSync,
-        syncAccuracy,
-    });
+    const saved = (await savedSync(tabId, filename)) === before;
+    if (saved) {
+        await updateAudio(tab, filename, {
+            syncMethod: useSimple ? "simple" : "advanced",
+            simpleSync: useSimple ? result.simpleSync! : 0,
+            advancedSync,
+            syncAccuracy,
+        });
+    }
 
     return {
         syncMethod: useSimple ? "simple" : "advanced",
@@ -210,5 +229,6 @@ export async function autoSyncAudio(
         confidenceLevel: result.confidenceLevel ?? "unknown",
         simpleConfidenceZ: result.simpleConfidenceZ ?? 0,
         advancedConfidenceZ: result.advancedConfidenceZ ?? 0,
+        saved,
     };
 }

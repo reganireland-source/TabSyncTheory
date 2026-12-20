@@ -87,6 +87,8 @@ export const SyncAccuracySchema = z.object({
     hitRate: z.number().optional(),
     chance: z.number().optional(),
     driftMs: z.number().optional(),
+    // What the hit rate counts: "drums" (the tab's snare and kick hits) or "onsets" (every note)
+    basis: z.enum(["drums", "onsets"]).optional(),
 });
 export type SyncAccuracy = z.infer<typeof SyncAccuracySchema>;
 
