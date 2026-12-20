@@ -41,6 +41,9 @@ import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayou
 const alphaTab = await import("@coderline/alphatab");
 const { ScrollMode, StaveProfile } = alphaTab;
 
+// Chord names TabSyncTheory worked out, as opposed to the ones written in the tab (which keep the normal text colour)
+const DEDUCED_CHORD_COLOR = "#e8a33d";
+
 const speedActionBuffer = new ActionBuffer(1000);
 const syncOffsetYoutubeActionBuffer = new ActionBuffer(200);
 const syncOffsetAudioActionBuffer = new ActionBuffer(200);
@@ -1509,7 +1512,8 @@ export default defineComponent({
         /**
          * Chord names above the tab staff, drawn by alphaTab itself: each chord change becomes an
          * alphaTab chord (just the name, no fretboard diagram) on the beat where it starts.
-         * Ours are told apart from any chords stored in the file by their "tt:" id.
+         * Ours are told apart from any chords stored in the file by their "tt:" id, and drawn in DEDUCED_CHORD_COLOR
+         * so it is clear which names were worked out and which the tab itself prescribes.
          */
         applyChordOverlay(score) {
             const prefix = "tt:";
@@ -1526,6 +1530,7 @@ export default defineComponent({
                             for (const beat of voice.beats) {
                                 if (beat.chordId?.startsWith(prefix)) {
                                     beat.chordId = null;
+                                    beat.style?.colors.delete(alphaTab.model.BeatSubElement.Effects);
                                 }
                             }
                         }
@@ -1563,6 +1568,8 @@ export default defineComponent({
                             const id = `${prefix}${bar.index}:${seg.at}`;
                             staff.addChord(id, chord);
                             beat.chordId = id;
+                            beat.style ??= new alphaTab.model.BeatStyle();
+                            beat.style.colors.set(alphaTab.model.BeatSubElement.Effects, alphaTab.model.Color.fromJson(DEDUCED_CHORD_COLOR));
                         }
                     }
                 }
@@ -2595,7 +2602,7 @@ export default defineComponent({
                 <div class="tab-widget">
                     <!-- Options that change what the tab shows live here, not in the playback toolbar -->
                     <div class="tab-options">
-                        <IconToggle name="chordNames" :on="chordsOnTab" title="Chord names above the tab staff" @click="toggleChordsOnTab()" />
+                        <IconToggle name="chordNames" :on="chordsOnTab" title="Chord names above the tab staff: amber ones were worked out from the notes, the others are written in the tab" @click="toggleChordsOnTab()" />
                         <IconToggle name="noteNames" :on="noteNames" title="Note names on a staff under the tab" @click="toggleNoteNames()" />
                     </div>
                     <div class="tab-scroll" ref="tabScroll">

@@ -27,7 +27,26 @@ const emit = defineEmits(["seek", "update:stringSet", "update:tuningMode", "upda
 const CARD_CHROME = 100;
 const CHART_HEIGHT = 101; // a chart's height in drawing units
 const MIN_SCALE = 1.2;
-const MAX_SCALE = 2.4;
+const DEFAULT_SCALE = 1.7; // as big as the charts start, however tall the widget is
+const ZOOM_MIN = 0.75;
+const ZOOM_MAX = 2;
+const ZOOM_KEY = "chord-shapes-zoom";
+function savedZoom() {
+    try {
+        const z = Number(localStorage.getItem(ZOOM_KEY));
+        return z >= ZOOM_MIN && z <= ZOOM_MAX ? z : 1;
+    } catch {
+        return 1;
+    }
+}
+// 1 is the default size; more makes the charts bigger than the widget is tall, and it scrolls up and down
+const zoom = ref(savedZoom());
+function setZoom(value) {
+    zoom.value = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100));
+    try {
+        localStorage.setItem(ZOOM_KEY, String(zoom.value));
+    } catch { /* remembering the zoom is a nicety */ }
+}
 const highway = ref(null);
 const highwayHeight = ref(0);
 let observer = null;
@@ -42,7 +61,8 @@ onBeforeUnmount(() => observer?.disconnect());
 // In steps of 0.05, so dragging the widget's corner does not redraw every card on every pixel
 const diagramScale = computed(() => {
     const fit = (highwayHeight.value - CARD_CHROME) / CHART_HEIGHT;
-    return highwayHeight.value ? Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.floor(fit * 20) / 20)) : 1.75;
+    const base = highwayHeight.value ? Math.min(DEFAULT_SCALE, Math.max(MIN_SCALE, Math.floor(fit * 20) / 20)) : DEFAULT_SCALE;
+    return Math.round(base * zoom.value * 20) / 20;
 });
 const cardWidth = computed(() => Math.round((476 / 1.35) * diagramScale.value));
 const REST_W = 76;
@@ -264,6 +284,13 @@ function shift(by) {
                 <button :class="{ on: tuningMode === 'song' }" @click="emit('update:tuningMode', 'song')">{{ songTuningName || "Song's" }}</button>
             </div>
             <span v-else class="note">Standard tuning</span>
+            <div class="group zoom" role="group" aria-label="Size">
+                <span class="label">Size</span>
+                <button title="Smaller" :disabled="zoom <= ZOOM_MIN" @click="setZoom(zoom - 0.25)">−</button>
+                <input type="range" :min="ZOOM_MIN" :max="ZOOM_MAX" step="0.05" :value="zoom" aria-label="Zoom" @input="setZoom(Number($event.target.value))" />
+                <button title="Bigger: the charts get taller than the widget and it scrolls" :disabled="zoom >= ZOOM_MAX" @click="setZoom(zoom + 0.25)">+</button>
+                <button title="Back to the default size" :class="{ on: zoom === 1 }" @click="setZoom(1)">Reset</button>
+            </div>
         </div>
 
         <p v-if="!analysis" class="note pad">Analysing the tab…</p>
@@ -347,6 +374,7 @@ function shift(by) {
 .controls {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 22px;
     margin-bottom: 6px;
@@ -356,6 +384,10 @@ function shift(by) {
         display: flex;
         align-items: center;
         gap: 6px;
+    }
+
+    .zoom input {
+        width: 80px;
     }
 
     .label {
@@ -404,7 +436,8 @@ function shift(by) {
     flex: 1;
     min-height: 0;
     position: relative;
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     mask-image: linear-gradient(to right, transparent 0, #000 22px);
 }
 

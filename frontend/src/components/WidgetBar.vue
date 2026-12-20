@@ -62,7 +62,7 @@ const emit = defineEmits(["toggle", "reset", "update:mode", "update:keyView", "t
 
         <!-- What the tab itself shows: the same switches as in the Tab widget -->
         <div class="widgets" role="group" aria-label="Tab display">
-            <button class="icon" :class="{ on: chordsOnTab }" role="switch" :aria-checked="chordsOnTab" title="Chord names above the tab staff" @click="emit('toggleChordsOnTab')">
+            <button class="icon" :class="{ on: chordsOnTab }" role="switch" :aria-checked="chordsOnTab" title="Chord names above the tab staff: amber ones were worked out from the notes, the others are written in the tab" @click="emit('toggleChordsOnTab')">
                 <SymbolIcon name="chordNames" :size="28" />
                 <span class="cap">Chord names</span>
             </button>

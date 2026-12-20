@@ -36,7 +36,7 @@ The goal is to bring theory into the practice loop, so that learning a song teac
   and a **Perform** layout, saved separately, and a widget you switch off returns to where it was when you switch it back on.
 - **Chords.** The chord of every bar with its roman numeral, what is playing now and next, and the whole song as a chart that follows playback.
   Click a bar to jump there. Chords outside the key are marked. A *Simplify* option folds `Dsus4`/`D`-style decoration into one chord.
-- **Chord names above the tab.** Written above the tab staff as in standard notation (numerals optional).
+- **Chord names above the tab.** Written above the tab staff as in standard notation (numerals optional). Names worked out from the notes are **amber**; names the tab file itself prescribes keep the normal text colour.
 - **Key, over time.** The current key with its scale degrees, and a list of key sections, so songs that **modulate** are shown honestly. A change between
   relative major and minor (same notes) is tagged and is not called a modulation. An optional **cross-check** consults the bass, keys and rhythm parts when a
   stretch (a solo, say) leaves the key unclear.
