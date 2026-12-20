@@ -82,12 +82,19 @@ function recentreSegment(seg: KeySegment, hist: number[], roots: number[], openi
 const UNSURE_SECTION = 0.85;
 /** A section folds into the song's home key when the home key covers its notes almost as well as its own key does */
 const FOLD_TOLERANCE = 0.06;
+type HomeKey = { tonic: number; mode: Mode; score: number; rival: { tonic: number; mode: Mode }; p: number };
+/** Scales a score difference into a probability: a lead of this much is about 73 to 27 */
+const HOME_SOFTNESS = 0.35;
+/** Neighbouring keys differ by a single note, so how well a scale covers the notes is the sharpest evidence there is */
+const HOME_COVERAGE_WEIGHT = 3;
 /** How much the chords resting on a key's tonic count against how well its scale covers the notes, choosing the home key */
 const HOME_ROOT_WEIGHT = 0.6;
 /** Opening and ending on the tonic chord: a small push towards it */
 const HOME_ENDS_WEIGHT = 0.08;
 /** A section folds into the home key only if its chords spend at least this share of the time on the home tonic */
 const MIN_HOME_REST = 0.2;
+/** Share of a section's chords that must be the home key's own notes for it to count as the home key */
+const ALL_HOME_CHORDS = 0.95;
 /** A section the notes called with this much certainty is not second-guessed by the chords alone */
 const SURE_FOR_CHORDS = 0.9;
 /** How much the share of chords made only of a key's own notes counts, choosing the home key */
@@ -108,30 +115,43 @@ const HOME_TIE = 0.12;
  * their notes, so the notes alone wander between them from section to section; where the harmony keeps coming back to
  * is the answer. Scale coverage, the chords' rest on the tonic, and the first and last chord vote.
  */
-function homeKey(hist: number[], roots: number[], chords: ChordSymbol[], opening: number, closing: number, opener: { tonic: number; mode: Mode } | null): { tonic: number; mode: Mode; score: number } {
+function homeKey(hist: number[], roots: number[], chords: ChordSymbol[], opening: number, closing: number, opener: { tonic: number; mode: Mode } | null): HomeKey {
     const slices = roots.reduce((a, b) => a + b, 0);
     let best = { tonic: 0, mode: "major" as Mode, score: -Infinity };
     const scores = new Map<string, number>();
     for (const mode of ["major", "minor"] as Mode[]) {
         for (let tonic = 0; tonic < 12; tonic++) {
             const rest = slices > 0 ? roots[tonic] / slices : 0;
-            const score = coverage(hist, tonic, mode) + HOME_ROOT_WEIGHT * rest + HOME_DIATONIC_WEIGHT * diatonicShare(chords, tonic, mode) + HOME_ENDS_WEIGHT * ((opening === tonic ? 1 : 0) + (closing === tonic ? 1 : 0));
+            const score = HOME_COVERAGE_WEIGHT * coverage(hist, tonic, mode) + HOME_ROOT_WEIGHT * rest + HOME_DIATONIC_WEIGHT * diatonicShare(chords, tonic, mode) + HOME_ENDS_WEIGHT * ((opening === tonic ? 1 : 0) + (closing === tonic ? 1 : 0));
             scores.set(`${tonic}${mode}`, score);
             if (score > best.score) {
                 best = { tonic, mode, score };
             }
         }
     }
+    let chosen: { tonic: number; mode: Mode; score: number } = best;
     // Relative major and minor share every note, and a song that alternates between their chords rests on both. When the
     // harmony cannot tell them apart, the key the opening section was heard in decides.
     if (opener) {
         const relative = best.mode === "major" ? { tonic: mod12(best.tonic + 9), mode: "minor" as Mode } : { tonic: mod12(best.tonic + 3), mode: "major" as Mode };
         const other = scores.get(`${relative.tonic}${relative.mode}`) ?? -Infinity;
         if (opener.tonic === relative.tonic && opener.mode === relative.mode && best.score - other < HOME_TIE) {
-            return { ...relative, score: other };
+            chosen = { ...relative, score: other };
         }
     }
-    return best;
+    // How sure: the lead over the best key that is a different scale (its relative is the same notes, not a rival)
+    const sameNotes = (a: { tonic: number; mode: Mode }, b: { tonic: number; mode: Mode }) =>
+        (a.tonic === b.tonic && a.mode === b.mode) || (a.mode !== b.mode && (a.mode === "major" ? mod12(a.tonic + 9) === b.tonic : mod12(a.tonic + 3) === b.tonic));
+    let rival = { tonic: 0, mode: "major" as Mode, score: -Infinity };
+    for (const [id, score] of scores) {
+        const tonic = parseInt(id);
+        const mode = id.endsWith("major") ? "major" : "minor";
+        if (!sameNotes({ tonic, mode }, chosen) && score > rival.score) {
+            rival = { tonic, mode, score };
+        }
+    }
+    const lead = Math.exp(chosen.score / HOME_SOFTNESS);
+    return { ...chosen, rival: { tonic: rival.tonic, mode: rival.mode }, p: lead / (lead + Math.exp(rival.score / HOME_SOFTNESS)) };
 }
 
 /** Scales that differ in at most one note: the same key, relative keys, and neighbours a fifth apart */
@@ -195,7 +215,10 @@ export function recentreKey(key: KeyAnalysis, barHists: number[][], sliceRoots: 
         const slices = roots.reduce((a, b) => a + b, 0);
         const restsOnHome = slices > 0 && roots[home.tonic] / slices >= MIN_HOME_REST && roots[home.tonic] > roots[recentred.tonic];
         const chordsPreferHome = (seg.likely[0]?.p ?? 0) < SURE_FOR_CHORDS && diatonicShare(chords, home.tonic, home.mode) >= diatonicShare(chords, recentred.tonic, recentred.mode) + DIATONIC_GAIN;
-        if (!restsOnHome && !chordsPreferHome && !(relativeOfHome && unsure)) {
+        // Chords that are all the home key's own notes make a section the home key, whichever chord it leans on: a section
+        // built on its iv or vi is still in the same scale, which is what "key" means here
+        const chordsAllHome = (seg.likely[0]?.p ?? 0) < SURE_FOR_CHORDS && chords.length > 0 && diatonicShare(chords, home.tonic, home.mode) >= ALL_HOME_CHORDS;
+        if (!restsOnHome && !chordsPreferHome && !chordsAllHome && !(relativeOfHome && unsure)) {
             return recentred;
         }
         if (nearScale(home, recentred) && coverage(hist, home.tonic, home.mode) >= coverage(hist, recentred.tonic, recentred.mode) - FOLD_TOLERANCE) {
@@ -203,11 +226,11 @@ export function recentreKey(key: KeyAnalysis, barHists: number[][], sliceRoots: 
                 ...recentred,
                 tonic: home.tonic,
                 mode: home.mode,
-                runnerUp: { tonic: recentred.tonic, mode: recentred.mode },
-                // The key the notes alone chose stays as the other reading, with the share the notes gave it
+                runnerUp: { tonic: home.rival.tonic, mode: home.rival.mode },
+                // How far the whole song's evidence puts this key ahead of the best different scale
                 likely: [
-                    { tonic: home.tonic, mode: home.mode, p: 1 - Math.min(0.5, recentred.likely[0]?.p ?? 0.4) },
-                    { tonic: recentred.tonic, mode: recentred.mode, p: Math.min(0.5, recentred.likely[0]?.p ?? 0.4) },
+                    { tonic: home.tonic, mode: home.mode, p: home.p },
+                    { tonic: home.rival.tonic, mode: home.rival.mode, p: 1 - home.p },
                 ],
                 confidence: Math.min(recentred.confidence, 0.6),
             };

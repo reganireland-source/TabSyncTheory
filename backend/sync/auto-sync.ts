@@ -5,6 +5,7 @@ import { extractTimeline } from "../songsterr/timeline.ts";
 import { resolvePython } from "../tools.ts";
 import { SyncAccuracySchema } from "../zod.ts";
 import { accuracyOf, bestCandidate, syncCandidates } from "./candidates.ts";
+import { retimeLyrics } from "../lyrics-from-tab.ts";
 
 interface SyncPointResult {
     bar: number;
@@ -82,6 +83,7 @@ export async function autoSyncAudio(
             advancedSync: chosen.advancedSync,
             syncAccuracy: accuracyOf(chosen),
         });
+        await retimeLyrics(tabId, filename);
         const points = chosen.advancedSync.split("\n").filter(Boolean).map((l) => {
             const [, bar, , ms] = l.split(/\s+/);
             return { bar: Number(bar), ms: Number(ms) };

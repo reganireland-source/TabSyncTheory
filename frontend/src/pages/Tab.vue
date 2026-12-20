@@ -117,8 +117,8 @@ export default defineComponent({
             playPos: { bar: 0, tick: 0 },
             // How notes are coloured on each staff: "chord" (role in the chord), "key" (degree in the
             // key), "string" (one colour per string), or "none". The note staff is the mirror under the tab.
-            colorTab: "chord",
-            colorNotes: "key",
+            colorTab: "key",
+            colorNotes: "chord",
             // Chord Shapes: the lowest of the three strings the shell voicings use (2 = D-G-B), and whether
             // the shapes follow the song's tuning or standard tuning
             shapeStrings: 2,
@@ -494,8 +494,9 @@ export default defineComponent({
                 this.api.updateSettings();
                 this.pause();
             } else if (this.currentAudio.startsWith("youtube-")) {
-                const videoID = this.currentAudio.substring(8);
-                await this.initYoutube(videoID);
+                // Streaming a YouTube video is gone: download its MP3 on the audio page. Play the synthesizer meanwhile.
+                this.currentAudio = "synth";
+                await this.initSynth();
             } else if (this.currentAudio.startsWith("audio-")) {
                 const filename = this.currentAudio.substring(6);
                 await this.initAudio(filename);
@@ -2808,10 +2809,6 @@ export default defineComponent({
 
                 <div class="audio item" @click="audioBackingTrack" :class='{ active: currentAudio === "backingTrack" }' v-if="enableBackingTrack">
                     <div class="name">Embedded Backing Track</div>
-                </div>
-
-                <div class="audio item" @click="audioYoutube(youtube.videoID)" v-for="youtube in youtubeList" :key="youtube.id" :class='{ active: currentAudio === "youtube-" + youtube.videoID }'>
-                    <div class="name">Youtube: {{ youtube.videoID }}</div>
                 </div>
 
                 <div class="audio item" @click="audioFile(audio.filename)" v-for="audio in audioList" :key="audio.filename" :class='{ active: currentAudio === "audio-" + audio.filename }'>

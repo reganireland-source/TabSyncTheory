@@ -39,12 +39,13 @@ import { socketIO } from "./socket.ts";
 import * as cheerio from "cheerio";
 import { getSeparateJob, isModelInstalled, isOrtInstalled, isSeparateBusy, startMute, startSeparate } from "./separate.ts";
 import { importTabFromUrl } from "./songsterr/import-tab.ts";
-import { applyExactSync, autoApplyBestSource, listSourcesForTab } from "./songsterr/reference-sync.ts";
+import { applyExactSync, listSourcesForTab } from "./songsterr/reference-sync.ts";
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { cleanParams, refineSync, syncAccuracyReport } from "./sync/accuracy.ts";
 import { syncCandidates } from "./sync/candidates.ts";
 import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
+import { retimeLyrics, timeLyricsFromTab } from "./lyrics-from-tab.ts";
 import { getLayout, LayoutSchema, parseLayoutMode, resetLayout, saveLayout } from "./layout.ts";
 import { exportGpWithAudio } from "./export-gp.ts";
 import { getSoundFontPath, listSoundFonts } from "./soundfonts.ts";
@@ -235,13 +236,6 @@ export async function main() {
 
             const { data, title, artist, filename, songsterr } = await importTabFromUrl(url);
             const id = await createTab(data, "gp", title, artist, filename, songsterr);
-
-            // Songsterr publishes exact per-measure timing for its own videos;
-            // fetch the default recording and lock the tab to it so a fresh
-            // import is immediately playable. Runs in the background.
-            autoApplyBestSource(id).catch((e) => {
-                console.error(`[songsterr] auto exact-sync failed for tab ${id}:`, e);
-            });
 
             fetchLyrics(id).catch((e) => {
                 console.error(`[lyrics] auto fetch failed for tab ${id}:`, e);
@@ -464,6 +458,22 @@ export async function main() {
                 await checkLogin(c);
             }
             return c.json({ ok: true, lyrics: await getLyrics(id) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Time the lyrics from the tab's own vocal notes and a recording's sync (needs a Songsterr tab with lyrics)
+    app.post("/api/tab/:id/lyrics/from-tab", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.query("audio");
+            if (!filename) {
+                throw new Error("Which recording? Add ?audio=<filename>");
+            }
+            checkFilename(filename);
+            const result = await timeLyricsFromTab(c.req.param("id"), filename);
+            return c.json({ ok: true, lyrics: result.lyrics, syllables: result.syllables, firstSungSeconds: result.firstSungSeconds });
         } catch (e) {
             return generalError(c, e);
         }
@@ -748,6 +758,8 @@ export async function main() {
             const filename = c.req.param("filename");
 
             await updateAudio(tab, filename, data);
+            // The lyrics are timed from the tab through this sync, so a new sync means new lyric times
+            await retimeLyrics(id, filename);
 
             return c.json({
                 ok: true,

@@ -40,7 +40,7 @@ The goal is to bring theory into the practice loop, so that learning a song teac
 - **Key, over time.** The current key with its scale degrees, and a list of key sections, so songs that **modulate** are shown honestly. A change between
   relative major and minor (same notes) is tagged and is not called a modulation. An optional **cross-check** consults the bass, keys and rhythm parts when a
   stretch (a solo, say) leaves the key unclear.
-- **Colours with meaning.** The tab staff is coloured by each note's **role in the chord** (root, 3rd, 5th, 7th…) and the note-name staff by its **degree in the key**,
+- **Colours with meaning.** By default the tab staff is coloured by each note's **degree in the key** and the note-name staff by its **role in the chord** (root, 3rd, 5th, 7th…); the Colors widget swaps either,
   using the same seven colours. On the home chord they agree note for note; on every other chord they differ, which is the lesson. A small **♭ or ♯** marks altered tones
   (a minor 3rd, a flat 7th). The *Colors* widget is the legend and lets you choose the scheme for each staff.
 - **A note-name staff.** An optional second tab staff directly under the tab that shows the **note** (D, F♯, B♭) where the tab shows the fret number, spelled

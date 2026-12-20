@@ -20,6 +20,7 @@ export default defineComponent({
             tab: {},
             page: "",
             youtubeURL: "",
+            youtubeBusy: false,
             youtubeList: [],
             audioList: [],
             // isLocalIP: false,
@@ -40,15 +41,6 @@ export default defineComponent({
             youtubeResults: [],
             audioSearching: false,
             audioDownloadingId: null,
-            songsterrSources: null,
-            songsterrApplying: null,
-            songsterrShowAll: false,
-            pastedTiming: "",
-            pastingTiming: false,
-            // Which sync UI to show: Songsterr's exact timing (when this tab has
-            // reference sources) or the manual/auto Simple + Advanced controls.
-            syncMode: "manual",
-            syncModeInitialized: false,
         };
     },
     async mounted() {
@@ -60,10 +52,6 @@ export default defineComponent({
         } catch (e) {
             generalError(e);
         }
-
-        // Load the exact (Songsterr reference) audio sources, if this tab has a
-        // Songsterr origin.
-        await this.loadSongsterrSources();
 
         // Resume polling if a separation job is already running (e.g. page reload)
         try {
@@ -79,14 +67,6 @@ export default defineComponent({
     },
     beforeUnmount() {
         this.stopSeparatePolling();
-    },
-    computed: {
-        // The recording Songsterr itself plays with this tab, if its timing fits the tab's bars: the one to offer first
-        bestSongsterrSource() {
-            const sources = this.songsterrSources?.sources ?? [];
-            const fitting = sources.filter((s) => s.matchesTab);
-            return fitting.find((s) => s.feature === null) ?? fitting[0] ?? null;
-        },
     },
     methods: {
         async load() {
@@ -141,71 +121,45 @@ export default defineComponent({
                 generalError(e);
             }
         },
-        async addYoutube() {
-            try {
-                // Validate URL
-                const url = this.youtubeURL;
-
-                const obj = new URL(url);
-
-                if (obj.hostname !== "www.youtube.com" && obj.hostname !== "music.youtube.com") {
-                    throw new Error("Invalid YouTube URL");
-                }
-
-                // Get ?v
-                const videoID = obj.searchParams.get("v");
-                if (!videoID) {
-                    throw new Error("Invalid YouTube URL, no ?v= params?");
-                }
-
-                // Send to api (/tab/:id/youtube)
-                const tabID = this.tab.id;
-
-                const res = await fetch(baseURL + `/api/tab/${tabID}/youtube`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                        videoID,
-                    }),
-                });
-
-                await checkFetch(res);
-                this.youtubeURL = "";
-
-                await this.load();
-            } catch (e) {
-                generalError(e);
+        // A YouTube link in any common form -> its canonical watch URL, or an error
+        youtubeWatchUrl(input) {
+            const url = new URL(input.trim());
+            const host = url.hostname.replace(/^(www|m|music)\./, "");
+            const id = host === "youtu.be" ? url.pathname.slice(1) : host === "youtube.com" ? url.searchParams.get("v") : null;
+            if (!id) {
+                throw new Error("That does not look like a YouTube video link.");
             }
+            return `https://www.youtube.com/watch?v=${id}`;
         },
 
-        async saveYoutube(video) {
-            let res;
+        // Paste once, click once: download the audio as an MP3, attach it, and sync it with the best method
+        async downloadYoutube(link = this.youtubeURL, legacy = null) {
             try {
-                const tabID = this.tab.id;
-                res = await fetch(baseURL + `/api/tab/${tabID}/youtube/${video.videoID}`, {
+                const url = this.youtubeWatchUrl(link);
+                this.youtubeBusy = true;
+                const res = await fetch(baseURL + "/api/import/audio", {
                     method: "POST",
                     credentials: "include",
-                    headers: {
-                        "Content-Type": "application/json",
-                    },
-                    body: JSON.stringify({
-                        syncMethod: video.syncMethod,
-                        simpleSync: video.simpleSync,
-                        advancedSync: video.advancedSync,
-                    }),
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ tabId: this.tab.id, url, source: "youtube" }),
                 });
-
                 await checkFetch(res);
-
-                notify({
-                    text: "YouTube video updated successfully",
-                    type: "success",
-                });
+                const dl = await res.json();
+                this.youtubeURL = "";
+                // A link saved the old streaming way has done its job once the MP3 is here
+                if (legacy) {
+                    await fetch(baseURL + `/api/tab/${this.tab.id}/youtube/${legacy.videoID}`, { method: "DELETE", credentials: "include" });
+                }
+                await this.load();
+                notify({ text: "Audio downloaded. Measuring sync methods…", type: "success" });
+                const added = this.audioList.find((a) => a.filename === dl.filename);
+                if (added) {
+                    await this.autoSync(added);
+                }
             } catch (e) {
                 generalError(e);
+            } finally {
+                this.youtubeBusy = false;
             }
         },
 
@@ -385,76 +339,6 @@ export default defineComponent({
                 generalError(e);
             } finally {
                 this.autoSyncingFilename = null;
-            }
-        },
-
-        async loadSongsterrSources() {
-            try {
-                const res = await fetch(baseURL + `/api/tab/${this.tabID}/songsterr-sources`, {
-                    credentials: "include",
-                });
-                await checkFetch(res);
-                this.songsterrSources = await res.json();
-            } catch (e) {
-                this.songsterrSources = { available: false };
-            }
-
-            // Default to Songsterr's exact timing whenever it is available. The
-            // user can switch to the manual controls with the toggle above the
-            // audio list.
-            if (!this.syncModeInitialized) {
-                this.syncMode = this.songsterrSources?.available ? "songsterr" : "manual";
-                this.syncModeInitialized = true;
-            }
-        },
-
-        // The console snippet that fetches this song's timing inside the user's own songsterr.com tab
-        timingSnippet() {
-            const { songId, revisionId } = this.songsterrSources ?? {};
-            return `copy(await (async () => { const m = await fetch('/api/meta/${songId}').then(r => r.json()); for (const rev of [${revisionId}, m.revisionId]) { const t = await fetch('/api/video-points/${songId}/' + rev + '/list').then(r => r.text()); if (t && t !== 'null') { console.log('found timing for revision', rev); return t; } } console.log('Songsterr has no video timing for this song'); return 'null'; })())`;
-        },
-
-        async submitPastedTiming() {
-            try {
-                this.pastingTiming = true;
-                const res = await fetch(baseURL + `/api/tab/${this.tabID}/songsterr-points`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ json: this.pastedTiming }),
-                });
-                await checkFetch(res);
-                this.pastedTiming = "";
-                notify({ text: "Songsterr timing saved.", type: "success" });
-                await this.loadSongsterrSources();
-            } catch (e) {
-                generalError(e);
-            } finally {
-                this.pastingTiming = false;
-            }
-        },
-
-        async applySongsterrSource(source) {
-            try {
-                this.songsterrApplying = source.videoId;
-                const res = await fetch(baseURL + `/api/tab/${this.tabID}/songsterr-sources`, {
-                    method: "POST",
-                    credentials: "include",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ videoId: source.videoId }),
-                });
-                await checkFetch(res);
-                const data = await res.json();
-                notify({
-                    text: `Downloaded and synced to Songsterr's timing (${data.mappedPoints} bars, exact).`,
-                    type: "success",
-                });
-                await this.load();
-                this.syncMode = "songsterr";
-            } catch (e) {
-                generalError(e);
-            } finally {
-                this.songsterrApplying = null;
             }
         },
 
@@ -879,152 +763,44 @@ export default defineComponent({
 
         <!-- Audio Page -->
         <div v-else-if='this.page === "audio"'>
-            <h3 class="mt-4 mb-2">Youtube</h3>
-
-            <!-- Show alert if using a local ip -->
-            <div class="alert alert-info mt-3" role="alert">
-                Tip: Youtube videos may not work on a private ip (such as 127.0.0.1). Please use <strong>localhost</strong> or other hostname.
-            </div>
-
-            <div class="mb-3">
-                <label for="basic-url" class="form-label">Youtube URL</label>
-                <div class="input-group">
-                    <input type="text" class="form-control" id="basic-url" placeholder="" v-model="youtubeURL">
-                    <button class="btn btn-primary" type="button" @click.prevent="addYoutube()">Add</button>
-                </div>
-            </div>
-
+            <h3 class="mt-4 mb-2">Add a recording from YouTube</h3>
             <div class="mb-4">
-                <!-- Youtube Item -->
-                <div v-for="video in youtubeList" :key="video.id" class="mb-3 pb-5 youtube-item">
-                    <iframe
-                        width="355"
-                        height="200"
-                        :src="`https://www.youtube.com/embed/${video.videoID}`"
-                        title="YouTube video player"
-                        frameborder="0"
-                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                        allowfullscreen
-                    ></iframe>
-
-                    <div class="info">
-                        <div class="mb-3">
-                            <strong>Video ID:</strong> <a :href="`https://www.youtube.com/watch?v=${video.videoID}`" target="_blank">{{ video.videoID }}</a>
-                        </div>
-
-                        <SyncOptions
-                            :syncMethod="video.syncMethod"
-                            :simpleSync="video.simpleSync"
-                            :advancedSync="video.advancedSync"
-                            @update:syncMethod="video.syncMethod = $event"
-                            @update:simpleSync="video.simpleSync = $event"
-                            @update:advancedSync="video.advancedSync = $event"
-                        />
-
-                        <button class="btn btn-primary" @click.prevent="saveYoutube(video)">Save</button>
-                    </div>
-
-                    <div class="buttons">
-                        <div class="btn-group">
-                            <button class="btn btn-danger" @click="removeYoutube(video)">Remove</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div
-                class="mb-5 songsterr-box"
-                v-if="songsterrSources && songsterrSources.available && ((songsterrSources.sources && songsterrSources.sources.length) || songsterrSources.error)"
-            >
-                <h3 class="mb-2">Songsterr exact sync
-                    <span class="badge bg-success align-middle">recommended</span>
-                </h3>
-                <div v-if="bestSongsterrSource" class="alert alert-success d-flex justify-content-between align-items-center gap-3">
-                    <div>
-                        <strong>{{ songsterrSources.artist }} - {{ songsterrSources.title }}</strong>:
-                        Songsterr's own recording ({{ bestSongsterrSource.label }}) was found, and its timing fits this tab bar for bar.
-                        <div class="small">
-                            Download it as an MP3 and the tab lines up exactly: no offset to hunt for, and no drift.
-                            <a :href="`https://www.youtube.com/watch?v=${bestSongsterrSource.videoId}`" target="_blank">Listen first</a>
-                        </div>
-                    </div>
-                    <button
-                        class="btn btn-primary flex-shrink-0"
-                        :disabled="songsterrApplying !== null || audioDownloadingId !== null"
-                        @click="applySongsterrSource(bestSongsterrSource)"
+                <div class="input-group">
+                    <input
+                        type="text"
+                        class="form-control"
+                        placeholder="Paste a YouTube link"
+                        v-model="youtubeURL"
+                        :disabled="youtubeBusy"
+                        @keyup.enter="downloadYoutube()"
                     >
-                        {{ songsterrApplying === bestSongsterrSource.videoId ? "Downloading..." : "Download MP3 and sync" }}
+                    <button class="btn btn-primary" type="button" :disabled="youtubeBusy || !youtubeURL.trim()" @click.prevent="downloadYoutube()">
+                        {{ youtubeBusy ? "Downloading and syncing…" : "Download MP3" }}
                     </button>
                 </div>
-                <p v-else-if="!songsterrSources.error" class="text-secondary">
-                    Songsterr publishes measure-by-measure timing for these recordings of
-                    <strong>{{ songsterrSources.artist }} - {{ songsterrSources.title }}</strong>, but none fits this tab's bars exactly,
-                    so each may be a little off.
-                </p>
-                <div class="text-secondary small mb-1" v-if="bestSongsterrSource && (songsterrSources.sources || []).length > 1">Other Songsterr recordings</div>
-                <div v-if="songsterrSources.error" class="alert alert-warning">
-                    Couldn't get Songsterr's own recording: {{ songsterrSources.error }}
-                    <details v-if="/403|429/.test(songsterrSources.error)" class="small mt-2">
-                        <summary>Still blocked? Let your own browser fetch it</summary>
-                        <ol class="mt-1 mb-1 ps-3">
-                            <li>Open <a :href="tab.songsterr?.url || `https://www.songsterr.com/a/wsa/-s${songsterrSources.songId}`" target="_blank">this song on songsterr.com</a> and wait for it to load.</li>
-                            <li>Open the browser console (⌥⌘J on a Mac, Ctrl+Shift+J elsewhere), paste this line and press Enter. It tries this tab's revision, then the song's latest, and copies the timing if either has it:
-                                <pre class="mb-1 user-select-all" style="white-space: pre-wrap">{{ timingSnippet() }}</pre>
-                            </li>
-                            <li>Paste it here:</li>
-                        </ol>
-                        <textarea v-model="pastedTiming" class="form-control form-control-sm mb-1" rows="2" placeholder="[{&quot;videoId&quot;: …"></textarea>
-                        <button class="btn btn-sm btn-primary" :disabled="!pastedTiming.trim() || pastingTiming" @click.prevent="submitPastedTiming()">
-                            {{ pastingTiming ? "Saving…" : "Use this timing" }}
+                <div class="text-secondary small mt-1">
+                    One step: it downloads the audio as an MP3 for this tab, then measures every sync method and saves the best.
+                </div>
+
+                <!-- Links added in the old streaming way: one click turns each into an MP3 -->
+                <div v-if="youtubeList.length" class="mt-3">
+                    <div class="text-secondary small mb-1">Links saved earlier</div>
+                    <div v-for="video in youtubeList" :key="video.id" class="d-flex align-items-center gap-2 mb-1">
+                        <a :href="`https://www.youtube.com/watch?v=${video.videoID}`" target="_blank">{{ video.videoID }}</a>
+                        <button class="btn btn-sm btn-primary" :disabled="youtubeBusy" @click.prevent="downloadYoutube(`https://www.youtube.com/watch?v=${video.videoID}`, video)">
+                            Download MP3
                         </button>
-                    </details>
-                    <div v-if="/403|429/.test(songsterrSources.error)" class="small mt-1">
-                        Songsterr is blocking this computer's requests. Open songsterr.com in your browser, pass its quick check, and paste the
-                        Cookie header into <router-link to="/settings">Settings</router-link> (Songsterr cookie); then reload this page.
+                        <button class="btn btn-sm btn-outline-danger" :disabled="youtubeBusy" @click.prevent="removeYoutube(video)">Remove</button>
                     </div>
                 </div>
-                <div class="list-group">
-                    <div
-                        v-for="s in (songsterrShowAll ? songsterrSources.sources || [] : (songsterrSources.sources || []).slice(0, 4))"
-                        :key="s.videoId + '-' + s.pointCount"
-                        class="list-group-item d-flex justify-content-between align-items-center"
-                    >
-                        <div>
-                            <div>
-                                {{ s.label }}
-                                <span v-if="s.matchesTab" class="badge bg-success">exact</span>
-                                <span v-else class="badge bg-secondary">may be inaccurate</span>
-                            </div>
-                            <div class="text-muted small">
-                                {{ s.pointCount }} measures ·
-                                <a :href="`https://www.youtube.com/watch?v=${s.videoId}`" target="_blank">{{ s.videoId }}</a>
-                            </div>
-                        </div>
-                        <button
-                            class="btn btn-sm btn-primary"
-                            :disabled="songsterrApplying !== null || audioDownloadingId !== null"
-                            @click="applySongsterrSource(s)"
-                        >
-                            {{ songsterrApplying === s.videoId ? "Downloading..." : "Use this" }}
-                        </button>
-                    </div>
-                </div>
-                <button
-                    v-if="(songsterrSources.sources || []).length > 4"
-                    class="btn btn-sm btn-link px-0 mt-1"
-                    @click="songsterrShowAll = !songsterrShowAll"
-                >
-                    {{ songsterrShowAll ? "Show fewer" : `Show all ${songsterrSources.sources.length} sources` }}
-                </button>
             </div>
 
             <div class="mb-5">
                 <h3 class="mb-5">Audio files</h3>
 
-                <details class="mb-4" :open="!bestSongsterrSource">
+                <details class="mb-4" open>
                     <summary class="mb-2 text-secondary">
-                        <template v-if="bestSongsterrSource">Or search Spotify and YouTube for a different recording (these are synced by listening, so they can drift)</template>
-                        <template v-else>Search Spotify and YouTube for a recording</template>
+                        Search Spotify and YouTube for a recording
                     </summary>
                     <label class="form-label">Search for the song (Spotify + YouTube)</label>
                     <div class="input-group mb-2">
@@ -1240,12 +1016,6 @@ export default defineComponent({
 </template>
 
 <style scoped lang="scss">
-.songsterr-box {
-    border: 1px solid #2e7d32;
-    border-radius: 6px;
-    padding: 12px 14px;
-}
-
 .sync-mode-switch {
     border: 1px solid #444;
     border-radius: 6px;

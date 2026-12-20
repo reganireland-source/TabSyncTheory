@@ -16,6 +16,12 @@ export interface Lyrics {
     synced: boolean;
     /** User nudge in seconds, added to every line time when tracking. */
     offset: number;
+    /** "tab" when the line times were worked out from the tab's own vocal notes and the audio's sync */
+    source?: "lrc" | "tab";
+    /** For source "tab": which recording the times are for */
+    timedFor?: string;
+    /** For source "tab": the lines as the lyrics site spelt them, kept so re-timing never works from its own output */
+    lrc?: LyricLine[];
     /** Empty when no lyrics were found, so we don't search again on every open. */
     lines: LyricLine[];
 }

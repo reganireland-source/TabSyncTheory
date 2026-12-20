@@ -207,8 +207,7 @@ const automatic = OPTIONS.filter((o) => o.kind === "auto");
         </div>
 
         <details class="more">
-            <summary>Check the saved sync bar by bar · Songsterr timing</summary>
-            <p class="dim">Songsterr's own timing, when it exists for this song, is applied from the Songsterr box above and replaces any of these.</p>
+            <summary>Check the saved sync bar by bar</summary>
             <SyncCheck :tabId="tabId" :filename="audio.filename" @applied="emit('applied')" />
         </details>
     </div>

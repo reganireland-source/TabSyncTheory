@@ -266,3 +266,27 @@ export async function importTabFromUrl(url: string): Promise<ImportTabResult> {
         },
     };
 }
+
+
+/**
+ * The lyrics Songsterr keeps with a tab's vocal part: one syllable per sung note, in order, "-" inside a word and a new
+ * line where the singer starts a new line. null when the song has no vocal part or no lyrics there.
+ */
+export async function fetchTabLyricsText(ref: { songId: number; revisionId: number; url: string }): Promise<string | null> {
+    const stateMeta = await fetchStateMeta(ref.url);
+    // deno-lint-ignore no-explicit-any
+    const vocal = stateMeta.tracks.find((t: any) => t.isVocalTrack === true);
+    if (!vocal) {
+        return null;
+    }
+    for (const base of [CDN_BASE_URL, CDN_BASE_URL_2]) {
+        const response = await fetchWithTimeout(buildRevisionUrl(stateMeta.songId, stateMeta.revisionId, stateMeta.image, vocal.partId, base), BROWSER_LIKE_HEADERS);
+        if (!response.ok) {
+            continue;
+        }
+        const part = await response.json() as { newLyrics?: { text?: string }[] };
+        const text = (part.newLyrics ?? []).map((l) => l.text ?? "").join("\n").trim();
+        return text.length > 0 ? text : null;
+    }
+    return null;
+}

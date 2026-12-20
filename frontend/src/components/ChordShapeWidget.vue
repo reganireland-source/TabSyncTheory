@@ -49,11 +49,15 @@ function setZoom(value) {
 }
 const highway = ref(null);
 const highwayHeight = ref(0);
+const highwayWidth = ref(0);
 let observer = null;
 watch(highway, (el) => {
     observer?.disconnect();
     if (el) {
-        observer = new ResizeObserver(() => (highwayHeight.value = el.clientHeight));
+        observer = new ResizeObserver(() => {
+            highwayHeight.value = el.clientHeight;
+            highwayWidth.value = el.clientWidth;
+        });
         observer.observe(el);
     }
 });
@@ -64,7 +68,9 @@ const diagramScale = computed(() => {
     const base = highwayHeight.value ? Math.min(DEFAULT_SCALE, Math.max(MIN_SCALE, Math.floor(fit * 20) / 20)) : DEFAULT_SCALE;
     return Math.round(base * zoom.value * 20) / 20;
 });
-const cardWidth = computed(() => Math.round((476 / 1.35) * diagramScale.value));
+// A card holds a chart and three shells side by side: four diagrams (89 drawing units wide each) plus the padding, tint
+// and gaps around them. Narrower than this and the shells run under the next card.
+const cardWidth = computed(() => Math.ceil(4 * 89 * diagramScale.value + 66));
 const REST_W = 76;
 const GAP = 10;
 const pxPerBeat = computed(() => cardWidth.value / 4); // a chord held longer than a bar of four stays proportionally wider
@@ -197,6 +203,34 @@ const scrollX = computed(() => {
     return card.x + progress * (card.width + GAP);
 });
 
+// The strip does not follow the music continuously, which keeps the chord being played where it can be read. The card at
+// the left edge ("anchor") stays put until the current chord would run off the right edge, or playback goes back before
+// it; then the current chord becomes the anchor and the strip slides once.
+const anchorIndex = ref(0);
+function settleAnchor() {
+    const list = cards.value;
+    const cur = list[currentIndex.value];
+    if (!cur) {
+        return;
+    }
+    const left = list[anchorIndex.value];
+    const room = highwayWidth.value || 1200;
+    if (!left || currentIndex.value < anchorIndex.value || cur.x + cur.width > left.x + room - NOW_PAD) {
+        anchorIndex.value = currentIndex.value;
+    }
+}
+watch([currentIndex, cards, highwayWidth], settleAnchor, { immediate: true });
+const viewX = computed(() => cards.value[Math.min(anchorIndex.value, cards.value.length - 1)]?.x ?? 0);
+
+// How much of the current chord has been played, 0..1: drives the fill across its card
+const chordProgress = computed(() => {
+    const card = cards.value[currentIndex.value];
+    if (!card) {
+        return 0;
+    }
+    return Math.min(1, Math.max(0, (currentTick.value - card.startTick) / Math.max(1, card.endTick - card.startTick)));
+});
+
 const trackMax = computed(() => (cards.value.length ? cards.value[cards.value.length - 1].x : 0));
 
 function cardFor(card) {
@@ -214,7 +248,7 @@ function cardFor(card) {
 }
 
 // Only the cards near the current one are drawn
-const visible = computed(() => cards.value.slice(Math.max(0, currentIndex.value - BEHIND), currentIndex.value + 1 + AHEAD).map(cardFor));
+const visible = computed(() => cards.value.slice(Math.max(0, anchorIndex.value - BEHIND), Math.max(anchorIndex.value, currentIndex.value) + 1 + AHEAD).map(cardFor));
 
 function where(card) {
     return card.startBar === card.endBar ? `Bar ${card.startBar + 1} · beat ${beatLabel(card.seg.at)}` : `Bars ${card.startBar + 1}–${card.endBar + 1}`;
@@ -225,8 +259,8 @@ const barsOf = (card) => Array.from({ length: card.endBar - card.startBar + 1 },
 // Jumping a long way (a seek, a drag of the scrollbar) should snap, not slide across the whole song
 const glide = ref(true);
 let lastX = 0;
-watch(scrollX, (x) => {
-    if (Math.abs(x - lastX) > 700) {
+watch(viewX, (x) => {
+    if (Math.abs(x - lastX) > 1400) {
         glide.value = false;
         requestAnimationFrame(() => requestAnimationFrame(() => (glide.value = true)));
     }
@@ -305,7 +339,7 @@ function shift(by) {
 
         <template v-else>
             <div ref="highway" class="highway">
-                <div class="strip" :class="{ glide }" :style="{ transform: `translateX(${NOW_PAD - scrollX}px)` }">
+                <div class="strip" :class="{ glide }" :style="{ transform: `translateX(${NOW_PAD - viewX}px)` }">
                     <div
                         v-for="card in visible"
                         :key="card.key"
@@ -316,6 +350,10 @@ function shift(by) {
                     >
                         <div v-if="card.kind === 'rest'" class="rest">N.C.</div>
                         <div v-else class="card">
+                            <!-- Time moving through the chord being played: a fill that grows across its card -->
+                            <div v-if="card.key === cards[currentIndex]?.key" class="fill" aria-hidden="true">
+                                <div class="done" :style="{ width: chordProgress * 100 + '%' }"></div>
+                            </div>
                             <header>
                                 <span class="name">{{ card.seg.region.name.replace(/\/.*/, "") }}</span>
                                 <span class="roman">{{ card.seg.region.roman }}</span>
@@ -457,7 +495,7 @@ function shift(by) {
 
     // Position updates arrive a fraction of a beat apart; the transition turns them into a glide
     &.glide {
-        transition: transform 0.35s linear;
+        transition: transform 0.45s ease-in-out;
     }
 }
 
@@ -469,6 +507,7 @@ function shift(by) {
 }
 
 .card {
+    position: relative;
     box-sizing: border-box;
     width: 100%;
     padding: 6px 8px 4px;
@@ -501,7 +540,30 @@ function shift(by) {
 
 .item.now .card {
     border-color: rgb(80, 160, 255);
-    background: rgba(80, 160, 255, 0.14);
+    background: rgba(80, 160, 255, 0.1);
+}
+
+// Everything in a card sits above the fill
+.card > header,
+.card > .diagrams,
+.card > .held {
+    position: relative;
+    z-index: 1;
+}
+
+.fill {
+    position: absolute;
+    inset: 0;
+    border-radius: 7px;
+    overflow: hidden;
+    pointer-events: none;
+
+    .done {
+        height: 100%;
+        background: linear-gradient(to right, rgba(80, 160, 255, 0.1), rgba(80, 160, 255, 0.3));
+        border-right: 3px solid rgba(80, 160, 255, 0.95);
+        transition: width 0.3s linear;
+    }
 }
 
 // Root position, 1st and 2nd inversion each get one see-through colour, wherever the shape sits in the row
