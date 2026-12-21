@@ -158,12 +158,14 @@ const cards = computed(() => {
     }
     const last = bars.value[bars.value.length - 1];
     const songEnd = last.start + last.ticks;
+    // A long hold is drawn only as wide as leaves the next chord in view beside it, so there is time to get ready for it
+    const longest = Math.max(cardWidth.value, (highwayWidth.value || 1200) - NOW_PAD - GAP - cardWidth.value);
     let x = 0;
     return starts.map((s, i) => {
         const endTick = i + 1 < starts.length ? starts[i + 1].tick : songEnd;
         const beats = (endTick - s.tick) / bars.value[s.bar].ticksPerBeat;
         const isChord = !!s.seg.region.chord;
-        const width = isChord ? Math.max(cardWidth.value, beats * pxPerBeat.value) : REST_W;
+        const width = isChord ? Math.max(cardWidth.value, Math.min(longest, beats * pxPerBeat.value)) : REST_W;
         const card = { key: s.tick, kind: isChord ? "chord" : "rest", seg: s.seg, startTick: s.tick, endTick, startBar: s.bar, endBar: barIndexAt(endTick - 1), beats, x, width };
         x += width + GAP;
         return card;

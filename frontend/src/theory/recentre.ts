@@ -97,6 +97,8 @@ const MIN_HOME_REST = 0.2;
 const ALL_HOME_CHORDS = 0.95;
 /** A section the notes called with this much certainty is not second-guessed by the chords alone */
 const SURE_FOR_CHORDS = 0.9;
+/** A section the profile called with certainty still folds into the home key when the home key covers its notes this much better and all its chords are the home key's own */
+const COVERAGE_OVERRIDE = 0.05;
 /** How much the share of chords made only of a key's own notes counts, choosing the home key */
 const HOME_DIATONIC_WEIGHT = 0.5;
 /** A section folds into the home key, whatever its chords rest on, when the home key holds this much more of its chords */
@@ -218,7 +220,11 @@ export function recentreKey(key: KeyAnalysis, barHists: number[][], sliceRoots: 
         // Chords that are all the home key's own notes make a section the home key, whichever chord it leans on: a section
         // built on its iv or vi is still in the same scale, which is what "key" means here
         const chordsAllHome = (seg.likely[0]?.p ?? 0) < SURE_FOR_CHORDS && chords.length > 0 && diatonicShare(chords, home.tonic, home.mode) >= ALL_HOME_CHORDS;
-        if (!restsOnHome && !chordsPreferHome && !chordsAllHome && !(relativeOfHome && unsure)) {
+        // The profile leans on the note a section dwells on, so a vamp on the home key's V (F, Bb, Eb over F: F mixolydian) reads
+        // as that key. But when the home scale holds clearly more of the notes and every chord is its own, it is the home key.
+        const scaleSaysHome = diatonicShare(chords, home.tonic, home.mode) >= ALL_HOME_CHORDS &&
+            coverage(hist, home.tonic, home.mode) >= coverage(hist, recentred.tonic, recentred.mode) + COVERAGE_OVERRIDE;
+        if (!restsOnHome && !chordsPreferHome && !chordsAllHome && !scaleSaysHome && !(relativeOfHome && unsure)) {
             return recentred;
         }
         if (nearScale(home, recentred) && coverage(hist, home.tonic, home.mode) >= coverage(hist, recentred.tonic, recentred.mode) - FOLD_TOLERANCE) {

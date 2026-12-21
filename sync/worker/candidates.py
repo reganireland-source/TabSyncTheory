@@ -17,6 +17,8 @@ Prints one line of JSON.
 
 import json
 import sys
+import threading
+import time
 
 import numpy as np
 import librosa
@@ -25,6 +27,30 @@ import accuracy as acc
 import analyze as core
 import drum_sync
 import warp_sync
+
+
+# Progress goes to stderr as lines starting "@@", for the server to pass on. `to` is where the bar is heading while the
+# stage runs, so the page can keep it moving between reports; a tick every couple of seconds says the worker is alive.
+_now = {"stage": "starting", "pct": 0, "to": 5, "msg": "Starting"}
+
+
+def progress(stage, pct, to, msg, **extra):
+    _now.update(stage=stage, pct=pct, to=to, msg=msg)
+    print("@@" + json.dumps({"type": "stage", **_now, **extra}), file=sys.stderr, flush=True)
+
+
+def _heartbeat():
+    while True:
+        time.sleep(2)
+        print("@@" + json.dumps({"type": "tick", **_now}), file=sys.stderr, flush=True)
+
+
+def waveform(y, bins=160):
+    """The recording's loudness across its length, as small whole numbers, to draw while it is being worked on."""
+    k = max(1, len(y) // bins)
+    peaks = np.abs(y[: k * bins]).reshape(bins, k).max(axis=1)
+    top = float(peaks.max()) or 1.0
+    return [int(round(100 * v / top)) for v in peaks]
 
 
 def level_of(hit, chance, spread, drift):
@@ -50,18 +76,23 @@ def main():
     timeline_path, audio_path = sys.argv[1], sys.argv[2]
     drums = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] != "-" else None
 
+    threading.Thread(target=_heartbeat, daemon=True).start()
+    progress("load", 1, 8, "Reading the tab and the recording")
     timeline = core.load_timeline(timeline_path)
     bars = timeline["bars"]
     ref_ms, _, _ = core.pick_reference(timeline)
     y, _ = librosa.load(audio_path, sr=core.SR, mono=True)
     duration_ms = 1000.0 * len(y) / core.SR
+    progress("listen", 8, 14, f"Loaded {duration_ms / 1000:.0f} s of audio and the tab's {len(bars)} bars", wave=waveform(y), seconds=round(duration_ms / 1000.0, 1), bars=len(bars))
     y_detect, _ = core.analysis_signal(y, drums)
     _, _, raw_env = core.onset_envelope_grid(y_detect)
     peaks = core.detect_peaks(raw_env)
+    progress("onsets", 14, 20, f"Found {len(peaks)} attacks in the recording")
     params = acc.parse_params([])
     judge_ms = ref_ms[1::2]  # the half the warp's refinement never saw
     # With a drum track, every method is judged on the snare and kick hits: far fewer, and far less likely to line up by
     # luck, than every onset of a busy song
+    progress("drums-listen", 20, 24, "Listening for snare and kick hits" if drums else "Looking for drum hits in the mix")
     drums_judge = drum_sync.Drums.build(timeline, audio_path, drums)
     basis = "drums" if drums_judge else "onsets"
 
@@ -82,10 +113,12 @@ def main():
         }
 
     out = []
+    progress("none", 24, 26, "Measuring the tab as written")
     # 1. nothing
     out.append({"id": "none", "syncMethod": "simple", "simpleSync": 0, "advancedSync": "", "metrics": measure({"simple": 0.0}), "_sync": {"simple": 0.0}})
 
     # 2 + 3. the original engine: one run gives the simple offset and the advanced points
+    progress("engine", 26, 50, "Fitting one shift, then shift and tempo (the original engine)")
     engine = core.solve(timeline_path, audio_path, drums, "advanced")
     out.append({
         "id": "engine-simple", "syncMethod": "simple", "simpleSync": engine["simpleSync"], "advancedSync": "",
@@ -100,6 +133,7 @@ def main():
     })
 
     # 4. warp
+    progress("warp", 50, 88, "Following the music: matching notes, bending the match, tightening bar by bar")
     warp = warp_sync.solve(timeline_path, audio_path, None, drums)
     warp_points = [{"bar": p["bar"], "occurrence": 0, "ms": p["ms"]} for p in warp["syncPoints"]]
     out.append({
@@ -110,6 +144,7 @@ def main():
 
     # 5. drums
     if drums_judge:
+        progress("drums", 88, 97, "Fitting snare and kick hits, bar by bar")
         # The engine's line says which bar is which; the drums place it to the millisecond
         found = drums_judge.solve(around=(engine["offsetMs"], engine["scale"]))
         drum_points = [{"bar": p["bar"], "occurrence": 0, "ms": p["ms"]} for p in found["syncPoints"]]
@@ -119,9 +154,14 @@ def main():
             "detail": {"offsetMs": found["drums"]["offsetMs"], "scale": found["drums"]["scale"], "peakZ": found["drums"]["peakZ"], "biggestNudgeMs": found["refinedNudgeMs"], "snareHits": found["drums"]["snareHits"], "kickHits": found["drums"]["kickHits"]},
         })
 
+    progress("compare", 97, 99, "Comparing the methods")
     # A weak drum fit says nothing: leave it out, and judge everything on the general onsets as before
     weak = [c for c in out if c["id"] == "drums" and c["metrics"]["hitRate"] - c["metrics"]["chance"] < DRUMS_MIN_LIFT]
+    skipped = None
     if weak:
+        m = weak[0]["metrics"]
+        skipped = {"hitRate": m["hitRate"], "chance": m["chance"]}
+        progress("drums-weak", 97, 99, f"Drum fit too faint to trust ({round(100 * m['hitRate'])}% against {round(100 * m['chance'])}% by chance): leaving it out")
         out.remove(weak[0])
         drums_judge = None
         basis = "onsets"
@@ -143,7 +183,8 @@ def main():
             best = c
     for c in out:
         c["recommended"] = c is best and lift(c) >= 0.08
-    print(json.dumps({"candidates": out, "durationSeconds": round(duration_ms / 1000.0, 1), "onsetsJudged": int(len(judge_ms)), "judgedOn": basis}))
+    progress("done", 100, 100, "Done")
+    print(json.dumps({"candidates": out, "durationSeconds": round(duration_ms / 1000.0, 1), "onsetsJudged": int(len(judge_ms)), "judgedOn": basis, "drumsSkipped": skipped, "tabHasDrums": bool(len(drum_sync.tab_hits(timeline)[0]) >= drum_sync.MIN_EVENTS)}))
 
 
 if __name__ == "__main__":

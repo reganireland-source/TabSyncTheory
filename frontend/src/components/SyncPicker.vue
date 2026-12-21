@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { baseURL } from "../app.js";
 import SyncCheck from "./SyncCheck.vue";
+import AnalysisProgress from "./AnalysisProgress.vue";
 
 /**
  * Every way to line the tab up with one recording, described and selectable. Nothing is saved until "Use this sync".
@@ -14,7 +15,7 @@ const props = defineProps({
     // How the last save went: { state: "saving" | "loaded" | "failed", at, retried, message }, or null
     status: { type: Object, default: null },
 });
-const emit = defineEmits(["save", "applied"]);
+const emit = defineEmits(["save", "applied", "reload"]);
 
 const OPTIONS = [
     {
@@ -127,14 +128,65 @@ const canSave = computed(() => {
     return o.id === "manual-simple" ? Number.isFinite(Number(manualSeconds.value)) : true;
 });
 
+// What the measuring is up to, shown while it runs (see AnalysisProgress)
+const run = ref(null);
+
+function clock(startedAt) {
+    const sec = Math.floor((Date.now() - startedAt) / 1000);
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+function heard(p) {
+    const r = run.value;
+    r.lastNews = Date.now();
+    if (p.wave) {
+        r.wave = p.wave;
+    }
+    if (p.type === "stage") {
+        r.pct = p.pct;
+        r.to = p.to;
+        r.stageAt = Date.now();
+        r.msg = p.msg;
+        r.log.push({ at: clock(r.startedAt), text: p.msg });
+    }
+}
+
 async function analyse() {
     analysing.value = true;
     error.value = "";
+    const started = Date.now();
+    run.value = { startedAt: started, stageAt: started, pct: 0, to: 3, msg: "Starting", wave: null, log: [], lastNews: started };
     try {
-        const res = await fetch(`${baseURL}/api/tab/${props.tabId}/audio/${encodeURIComponent(props.audio.filename)}/sync-candidates`, { method: "POST", credentials: "include" });
-        const data = await res.json();
-        if (!res.ok || data.ok === false) {
-            throw new Error(data.msg || `HTTP ${res.status}`);
+        const res = await fetch(`${baseURL}/api/tab/${props.tabId}/audio/${encodeURIComponent(props.audio.filename)}/sync-candidates?stream=1`, { method: "POST", credentials: "include" });
+        if (!res.ok || !res.body) {
+            throw new Error((await res.json().catch(() => ({}))).msg || `HTTP ${res.status}`);
+        }
+        // One JSON object per line: progress while it runs, then {done} or {error}
+        let data = null;
+        const lines = (async function* () {
+            let pending = "";
+            for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+                pending += chunk;
+                const parts = pending.split("\n");
+                pending = parts.pop();
+                yield* parts.filter(Boolean);
+            }
+            if (pending.trim()) {
+                yield pending;
+            }
+        })();
+        for await (const line of lines) {
+            const msg = JSON.parse(line);
+            if (msg.progress) {
+                heard(msg.progress);
+            } else if (msg.error) {
+                throw new Error(msg.error);
+            } else if (msg.done) {
+                data = msg.done;
+            }
+        }
+        if (!data) {
+            throw new Error("The measuring stopped before it finished. Try again.");
         }
         report.value = data;
         const best = data.candidates.find((c) => c.recommended);
@@ -145,6 +197,7 @@ async function analyse() {
         error.value = e.message;
     } finally {
         analysing.value = false;
+        run.value = null;
     }
 }
 
@@ -169,6 +222,14 @@ const manual = OPTIONS.filter((o) => o.kind !== "auto");
 const automatic = OPTIONS.filter((o) => o.kind === "auto");
 // A measured method that came back with nothing: the tab does not have what it needs
 const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
+// Why a measured method has no numbers: the tab lacks what it needs, or the drums could not be heard in the mix
+const missingWhy = (o) => {
+    const skipped = report.value?.drumsSkipped;
+    if (o.id === "drums" && skipped) {
+        return `drums too faint in this mix (${pct(skipped.hitRate)} vs ${pct(skipped.chance)} by chance)`;
+    }
+    return `needs ${o.needs}`;
+};
 </script>
 
 <template>
@@ -181,11 +242,11 @@ const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
                     title="Each automatic method can be measured on this recording. They are all scored on the same notes: the share that line up with the recording against the share that would by chance, and how far the error drifts between sections. Nothing is saved until you press Use this sync."
                 >?</span>
             </h4>
-            <span v-if="analysing" class="busy">Listening to the whole recording every way, about a minute…</span>
             <button class="btn btn-sm btn-primary" :disabled="analysing" @click.prevent="analyse()">
                 {{ analysing ? "Measuring…" : report ? "Measure again" : "Measure the automatic methods" }}
             </button>
         </div>
+        <AnalysisProgress v-if="analysing && run" :run="run" />
         <div v-if="error" class="alert alert-warning py-1 my-1">{{ error }}</div>
 
         <!-- The result of the last save, read back from the server -->
@@ -194,6 +255,7 @@ const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
             <template v-else-if="status.state === 'loaded'">
                 <strong>✓ Sync approach loaded: {{ savedTitle }}.</strong>
                 Saved at {{ statusTime }}<template v-if="status.retried"> (it took a second try)</template>. The song page uses it the next time it opens.
+                <button class="btn btn-sm btn-success reload" title="Open the song again from scratch, so nothing from before is kept" @click.prevent="emit('reload')">Reload song</button>
             </template>
             <template v-else>
                 <strong>✗ That sync did not stay saved.</strong>
@@ -220,7 +282,7 @@ const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
                 </span>
                 <span class="short">{{ o.short }}</span>
                 <span v-if="candidate(o.id)" class="nums"><span class="level" :class="candidate(o.id).metrics.level">{{ levelWords[candidate(o.id).metrics.level] }}</span> {{ pct(candidate(o.id).metrics.hitRate) }} line up · {{ candidate(o.id).metrics.driftMs }} ms drift</span>
-                <span v-else-if="unavailable(o)" class="nums dim">needs {{ o.needs }}</span>
+                <span v-else-if="unavailable(o)" class="nums dim">{{ missingWhy(o) }}</span>
                 <span v-else class="nums dim">not measured</span>
             </button>
         </div>
@@ -234,7 +296,7 @@ const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
                 <span v-if="chosenCandidate" class="detail">
                     Lines up {{ pct(chosenCandidate.metrics.hitRate) }} (chance {{ pct(chosenCandidate.metrics.chance) }}), drift {{ chosenCandidate.metrics.driftMs }} ms, spread {{ chosenCandidate.metrics.spreadMs }} ms<template v-if="chosenCandidate.detail?.offsetMs !== undefined">, starts at {{ (chosenCandidate.detail.offsetMs / 1000).toFixed(2) }} s</template><template v-if="chosenCandidate.detail?.scale && chosenCandidate.detail.scale !== 1">, tempo ×{{ chosenCandidate.detail.scale }}</template><template v-if="chosenCandidate.metrics.barsPastEnd">, <span class="text-warning">{{ chosenCandidate.metrics.barsPastEnd }} bars past the end</span></template>.
                 </span>
-                <span v-else-if="unavailable(option)" class="detail dim">Not available for this tab: it needs {{ option.needs }}.</span>
+                <span v-else-if="unavailable(option)" class="detail dim">Not available: {{ missingWhy(option) }}.</span>
                 <span v-else-if="option?.kind === 'auto'" class="detail dim">Measure first: this method needs the recording analysed.</span>
             </div>
             <button class="btn btn-primary use" :disabled="!canSave" @click.prevent="save()">Use this sync</button>
@@ -404,6 +466,12 @@ const unavailable = (o) => !!report.value && !!o.needs && !candidate(o.id);
     &.poor {
         background: #f85149;
     }
+}
+
+.saved-status .reload {
+    margin-left: 6px;
+    padding: 0 8px;
+    font-size: 0.78rem;
 }
 
 .saved-status {

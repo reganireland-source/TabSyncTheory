@@ -280,6 +280,11 @@ export default defineComponent({
         },
 
         // Save the sync chosen in the picker for one recording
+        // Open the song with a full page load, so nothing the page held from before (lyrics, audio, the score) is reused
+        reloadSong() {
+            window.location.assign(this.$router.resolve(`/tab/${this.tab.id}`).href);
+        },
+
         // Save a sync choice, then read it back from the server to be sure it was kept. A choice that did not stick is
         // tried once more; whichever way it ends, the picker says so plainly (syncStatus), rather than leaving a
         // person to find out by opening the tab.
@@ -929,6 +934,7 @@ export default defineComponent({
                                 :key="audio.filename + JSON.stringify(audio.syncAccuracy || '') + audio.simpleSync + (audio.advancedSync || '').length"
                                 :status="syncStatus[audio.filename] ?? null"
                                 @save="saveSync(audio, $event)"
+                                @reload="reloadSong()"
                                 @applied="load()"
                             />
                             <div v-if="!isSeparatedStem(audio.filename)">

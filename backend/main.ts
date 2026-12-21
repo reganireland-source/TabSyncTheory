@@ -664,7 +664,24 @@ export async function main() {
             await checkLogin(c);
             const filename = c.req.param("filename");
             checkFilename(filename);
-            return c.json({ ok: true, ...await syncCandidates(c.req.param("id"), filename) });
+            const id = c.req.param("id");
+            // ?stream=1 answers with one JSON object per line: progress as it happens, then {done} or {error}
+            if (c.req.query("stream") !== "1") {
+                return c.json({ ok: true, ...await syncCandidates(id, filename) });
+            }
+            const encoder = new TextEncoder();
+            const body = new ReadableStream({
+                async start(controller) {
+                    const send = (o: unknown) => controller.enqueue(encoder.encode(JSON.stringify(o) + "\n"));
+                    try {
+                        send({ done: { ok: true, ...await syncCandidates(id, filename, (progress) => send({ progress })) } });
+                    } catch (e) {
+                        send({ error: e instanceof Error ? e.message : String(e) });
+                    }
+                    controller.close();
+                },
+            });
+            return new Response(body, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
         } catch (e) {
             return generalError(c, e);
         }

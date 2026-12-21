@@ -40,6 +40,8 @@ import { keyUsesFlats } from "../theory/pitch.ts";
 import { noteNamesProfile } from "../note-names.ts";
 import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
+const defaultPageTitle = "It's MyTabs";
+
 const alphaTab = await import("@coderline/alphatab");
 const { ScrollMode, StaveProfile } = alphaTab;
 
@@ -307,6 +309,10 @@ export default defineComponent({
     },
 
     watch: {
+        // The browser tab shows the song while one is open
+        "tab.title"() {
+            document.title = this.tab.title ? `${this.tab.title}${this.tab.artist ? " - " + this.tab.artist : ""}` : defaultPageTitle;
+        },
         // Parts: show the track the plan names for the bar being played
         "playPos.bar"() {
             this.followParts();
@@ -660,6 +666,7 @@ export default defineComponent({
         this.destroyContainer();
         window.removeEventListener("keydown", this.keyEvents);
         document.removeEventListener("visibilitychange", this.checkSyncCurrent);
+        document.title = defaultPageTitle;
 
         if (this._onDocumentClick) {
             window.removeEventListener("click", this._onDocumentClick);

@@ -98,3 +98,23 @@ Deno.test("recentreKey: a section the notes call a neighbouring key is the home 
     assertEquals(result.segments.length, 1);
     assertEquals([result.segments[0].tonic, result.segments[0].mode], [9, "minor"]);
 });
+
+Deno.test("recentreKey: a vamp on the home key's V with the home key's own notes is the home key (Purple Rain)", () => {
+    // Bb major, then a long stretch resting on F with Eb in it, then Bb again. The profile reads the middle as F major (it
+    // dwells on F) but the notes are Bb major: Eb is a main note there, and E is absent.
+    //              C   C♯  D   D♯  E   F    F♯  G   G♯  A   A♯   B
+    const home = [89, 0, 39, 76, 1, 160, 0, 100, 3, 24, 173, 0];
+    const vamp = [387, 1, 90, 159, 3, 667, 0, 199, 12, 185, 348, 0];
+    const plan = [
+        ...Array.from({ length: 8 }, () => ({ hist: home, root: 10 })),
+        ...Array.from({ length: 12 }, (_, i) => ({ hist: vamp, root: i % 4 === 3 ? 10 : 5 })),
+        ...Array.from({ length: 8 }, () => ({ hist: home, root: 10 })),
+    ];
+    const { barHists, sliceRoots, barFirstSlice, barSliceCount } = song(plan);
+    const chordOf = (root: number) => ({ root, suffix: "", slashBass: -1 });
+    const chords = sliceRoots.map((r) => chordOf(r));
+    const sure = (tonic: number) => ({ ...segment(0, 0, tonic, "major"), likely: [{ tonic, mode: "major" as const, p: 0.95 }, { tonic: 0, mode: "major" as const, p: 0.05 }] });
+    const key = keyOf({ ...sure(10), startBar: 0, endBar: 7 }, { ...sure(5), startBar: 8, endBar: 19 }, { ...sure(10), startBar: 20, endBar: 27 });
+    const result = recentreKey(key, barHists, sliceRoots, barFirstSlice, barSliceCount, chords);
+    assertEquals(result.segments.map((s) => [s.tonic, s.mode]), [[10, "major"]]);
+});

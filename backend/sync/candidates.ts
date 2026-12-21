@@ -31,11 +31,26 @@ export interface CandidateReport {
     onsetsJudged: number;
     /** What every method was judged on: the tab's snare and kick hits when it has a drum track, else all its onsets */
     judgedOn: "drums" | "onsets";
+    /** Set when the tab has drums but the fit to the recording was too weak to use: how well it lined up */
+    drumsSkipped: { hitRate: number; chance: number } | null;
+    tabHasDrums: boolean;
     tabBpm: number;
     hasRepeats: boolean;
 }
 
-export async function syncCandidates(tabId: string, filename: string): Promise<CandidateReport> {
+/** What the worker says while it runs: which stage, how far along, and (once) the recording's waveform */
+export interface SyncProgress {
+    type: "stage" | "tick";
+    stage: string;
+    pct: number;
+    to: number;
+    msg: string;
+    wave?: number[];
+    seconds?: number;
+    bars?: number;
+}
+
+export async function syncCandidates(tabId: string, filename: string, onProgress?: (p: SyncProgress) => void): Promise<CandidateReport> {
     const tab = await getTab(tabId);
     const timeline = extractTimeline(await Deno.readFile(getTabFilePath(tab)));
     const audioPath = path.join(tabDir, tabId, filename);
@@ -49,15 +64,37 @@ export async function syncCandidates(tabId: string, filename: string): Promise<C
         const drums = path.join(tabDir, tabId, `${path.parse(filename).name}_drums.ogg`);
         const hasDrums = await Deno.stat(drums).then(() => true, () => false);
         const args = [path.join(await getWorkerScriptDir(), "candidates.py"), tmpTimeline, audioPath, hasDrums ? drums : "-"];
-        const { code, stdout, stderr } = await new Deno.Command(await resolveWorkerPython(), { args, stdout: "piped", stderr: "piped" }).output();
+        const child = new Deno.Command(await resolveWorkerPython(), { args, stdout: "piped", stderr: "piped" }).spawn();
+        // Lines starting "@@" are progress; anything else on stderr is kept for the error message
+        let text = "";
+        const watching = (async () => {
+            let pending = "";
+            for await (const chunk of child.stderr.pipeThrough(new TextDecoderStream())) {
+                pending += chunk;
+                const lines = pending.split("\n");
+                pending = lines.pop() ?? "";
+                for (const line of lines) {
+                    if (line.startsWith("@@")) {
+                        try {
+                            onProgress?.(JSON.parse(line.slice(2)));
+                        } catch {
+                            // a garbled progress line is not worth stopping for
+                        }
+                    } else {
+                        text += line + "\n";
+                    }
+                }
+            }
+            text += pending;
+        })();
+        const [out, { code }] = await Promise.all([new Response(child.stdout).text(), child.status, watching]);
         if (code !== 0) {
-            const text = new TextDecoder().decode(stderr);
             if (/ModuleNotFoundError|No module named/i.test(text)) {
                 throw new Error("The sync engine's Python dependencies are missing. Run `deno task setup-sync`.");
             }
             throw new Error(`sync candidates failed (${code}): ${text.trim().split("\n").slice(-3).join(" ")}`);
         }
-        const raw = JSON.parse(new TextDecoder().decode(stdout)) as Omit<CandidateReport, "tabBpm" | "hasRepeats" | "candidates"> & { candidates: Omit<Candidate, "z">[] };
+        const raw = JSON.parse(out) as Omit<CandidateReport, "tabBpm" | "hasRepeats" | "candidates"> & { candidates: Omit<Candidate, "z">[] };
         const n = Math.max(1, raw.onsetsJudged);
         const candidates = raw.candidates.map((c) => {
             const p = Math.min(0.95, Math.max(0.02, c.metrics.chance));
