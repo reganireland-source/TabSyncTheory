@@ -91,13 +91,23 @@ export async function main() {
         }
     }
 
-    // Read index.html content
-    const indexHTMLContent = await Deno.readTextFile(path.join(frontendDir, "index.html"));
-
-    // Inject demo mode flag using cheerio
-    const $ = cheerio.load(indexHTMLContent);
-    $("head").append(`<script id="app-config" type="application/json">${JSON.stringify({ isDemo: isDemoMode })}</script>`);
-    const indexHTML = $.html();
+    // index.html names the built files by hash, so a rebuilt frontend has a new one: read it again whenever it changes
+    // on disk, so a rebuild shows up without restarting the server
+    const indexPath = path.join(frontendDir, "index.html");
+    let indexHTML = "";
+    let indexStamp = -1;
+    const loadIndexHTML = async () => {
+        const stamp = (await Deno.stat(indexPath)).mtime?.getTime() ?? 0;
+        if (stamp !== indexStamp) {
+            // Inject demo mode flag using cheerio
+            const $ = cheerio.load(await Deno.readTextFile(indexPath));
+            $("head").append(`<script id="app-config" type="application/json">${JSON.stringify({ isDemo: isDemoMode })}</script>`);
+            indexHTML = $.html();
+            indexStamp = stamp;
+        }
+        return indexHTML;
+    };
+    await loadIndexHTML();
 
     if (isDemoMode) {
         console.warn("Running in DEMO MODE.");
@@ -1240,8 +1250,8 @@ export async function main() {
         }
     });
 
-    app.get("/", (c) => {
-        return c.html(indexHTML);
+    app.get("/", async (c) => {
+        return c.html(await loadIndexHTML());
     });
 
     // Serve static files
@@ -1262,8 +1272,8 @@ export async function main() {
     });
 
     // For SPA, always return index.html
-    app.notFound((c) => {
-        return c.html(indexHTML, 200);
+    app.notFound(async (c) => {
+        return c.html(await loadIndexHTML(), 200);
     });
 
     const signalHandler = () => {
