@@ -32,11 +32,13 @@ import FretboardWidget from "../components/FretboardWidget.vue";
 import SyncBadge from "../components/SyncBadge.vue";
 import NextLyricWidget from "../components/NextLyricWidget.vue";
 import PartsDialog from "../components/PartsDialog.vue";
+import TuningDialog from "../components/TuningDialog.vue";
 import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
 import { shiftAnalysis, tuningShift } from "../theory/transpose.ts";
 import { normalisePlan, readPartTracks, suggestPlan, trackForBar } from "../theory/parts.ts";
-import { keyUsesFlats } from "../theory/pitch.ts";
+import { keyUsesFlats, mod12, pcName } from "../theory/pitch.ts";
+import { STANDARD_TUNING } from "../theory/shapes.ts";
 import { noteNamesProfile } from "../note-names.ts";
 import { defaultLayout, getWidgetDef, newLayoutItem, placeAndPush, sanitizeLayout, widgetDefs } from "../widgets/registry.ts";
 
@@ -73,7 +75,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget, PartsDialog },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget, PartsDialog, TuningDialog },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -127,9 +129,10 @@ export default defineComponent({
             // the shapes follow the song's tuning or standard tuning
             shapeStrings: 2,
             // What the fretboard's dots say: "degree", "note" or "both"
-            // How keys and chords are named when the guitar is not in standard tuning: "shapes" (as a guitarist plays them,
-            // as if in standard tuning) or "concert" (as they sound). Always starts as shapes.
-            keyView: "shapes",
+            // One setting for how the guitar's tuning is shown everywhere (see tuningFacts): "sounding" (names and strings as
+            // heard), "played" (as a guitarist plays them, a tuned-down guitar looking standard) or "standard" (the same
+            // names, with Chord Shapes on a standard neck). Remembered per song.
+            tuningView: "played",
             // Parts: which track the tab shows in each bar. mode is "off" (stay on the picked track), "auto" (the
             // suggestion) or "custom" (one of the saved custom parts).
             parts: { mode: "off", customId: null, custom: [] },
@@ -138,10 +141,10 @@ export default defineComponent({
             partInfo: [],
             partSwitching: false,
             showParts: false,
+            showTuningHelp: false,
             // Whether the fretboard shows the CAGED shapes
             fretCaged: localStorage.getItem("fretCaged") !== "off",
             fretLabels: ["degree", "note", "both"].includes(localStorage.getItem("fretLabels")) ? localStorage.getItem("fretLabels") : "degree",
-            shapeTuning: "standard",
             // How the three shell shapes are ordered: "fret" (lowest first) or "inversion"
             shapeOrder: "fret",
             // Widget positions for this song; empty until loaded
@@ -216,13 +219,68 @@ export default defineComponent({
         // Semitones from the sound to the shapes: how far the guitar is tuned down, less any capo. Taken from the track
         // on screen, or from the first six-string track when that one has no strings (a piano, say). 0 in standard tuning.
         tuningShiftValue() {
+            return tuningShift(this.soundingStrings(this.tuningStaff), this.tuningStaff?.capo || 0);
+        },
+
+        // The staff the tuning is read from: the track on screen, or the first six-string track when that has no strings
+        tuningStaff() {
             void this.selectedTrack;
             void this.analysis;
             const tracks = this.api?.score?.tracks ?? [];
             const stringed = (track) => !track.staves?.[0]?.isPercussion && track.staves?.[0]?.tuning?.length;
             const track = stringed(tracks[this.selectedTrack] ?? {}) ? tracks[this.selectedTrack] : tracks.find((t) => t.staves[0]?.tuning?.length === 6);
-            const staff = track?.staves[0];
-            return tuningShift(this.soundingStrings(staff), staff?.capo || 0);
+            return track?.staves[0] ?? null;
+        },
+
+        // Frets the capo covers, when the names are as played: the neck is then drawn from the capo, as the player sees it
+        viewCapo() {
+            return this.keyView === "shapes" ? this.tuningStaff?.capo || 0 : 0;
+        },
+
+        // What can be chosen for this song's tuning. Each view is offered only when it differs from the one before it:
+        // "sounding" needs a shift (tuned down or capo), "standard" needs strings that are not standard once the shift is
+        // taken out (drop D, DADGAD...). Null when there are no six strings to speak of.
+        tuningFacts() {
+            const strings = this.songTuning;
+            if (!strings) {
+                return null;
+            }
+            const shift = this.tuningShiftValue;
+            // A capo is not a change to the strings: with it counted back in, played strings are what the guitar is tuned to
+            const capo = this.tuningStaff?.capo || 0;
+            const played = strings.map((pitch) => pitch + shift + capo);
+            const views = [];
+            if (shift !== 0) {
+                views.push("sounding");
+            }
+            views.push("played");
+            if (played.some((pitch, i) => pitch !== STANDARD_TUNING[i])) {
+                views.push("standard");
+            }
+            const soundingNames = strings.map((pitch) => pcName(mod12(pitch), false));
+            const names = soundingNames.join(" ");
+            const capoNote = capo ? `, capo on ${capo}` : "";
+            return { views, shift, capo, name: this.tab?.tuning || "", sounding: soundingNames, hint: `${this.tab?.tuning || "Custom tuning"}: ${names} as it sounds, lowest string first${capoNote}` };
+        },
+
+        // What the explainer dialog shows about this song
+        tuningDialogFacts() {
+            return this.tuningFacts ? { ...this.tuningFacts, view: this.activeTuningView } : null;
+        },
+
+        // The choice made for this song, or "played" when it does not apply to this tuning
+        activeTuningView() {
+            return this.tuningFacts?.views.includes(this.tuningView) ? this.tuningView : "played";
+        },
+
+        // How keys and chords are named: as played (shapes) or as heard (concert)
+        keyView() {
+            return this.activeTuningView === "sounding" ? "concert" : "shapes";
+        },
+
+        // Whether Chord Shapes use the song's strings or a standard neck
+        shapeTuning() {
+            return this.activeTuningView === "standard" ? "standard" : "song";
         },
 
         // The shift in force for the names on screen
@@ -253,10 +311,10 @@ export default defineComponent({
 
         // Open strings as the widgets should see them: in the shapes view a tuned-down guitar looks like standard tuning
         viewTuning() {
-            return this.trackTuning ? this.trackTuning.map((pitch) => pitch + this.viewShift) : null;
+            return this.trackTuning ? this.trackTuning.map((pitch) => pitch + this.viewShift + this.viewCapo) : null;
         },
         viewSongTuning() {
-            return this.songTuning ? this.songTuning.map((pitch) => pitch + this.viewShift) : null;
+            return this.songTuning ? this.songTuning.map((pitch) => pitch + this.viewShift + this.viewCapo) : null;
         },
 
         // The fretted notes of the track on screen that are sounding at the playback position
@@ -276,7 +334,8 @@ export default defineComponent({
                     for (const note of beat.notes) {
                         if (note.isStringed) {
                             // alphaTab counts strings from 1 = the lowest; the capo sits under the fret numbers shown
-                            out.push({ string: note.string - 1, fret: note.fret + (staff.capo || 0) });
+                            // (as played, the capo is the nut: frets count from it)
+                            out.push({ string: note.string - 1, fret: note.fret + (staff.capo || 0) - this.viewCapo });
                         }
                     }
                 }
@@ -569,7 +628,8 @@ export default defineComponent({
             this.noteNames = this.getConfig("noteNames", false);
             this.chordsOnTab = this.getConfig("chordsOnTab", true);
             this.chordNumeralsOnTab = this.getConfig("chordNumeralsOnTab", false);
-            this.shapeTuning = this.getConfig("shapeTuning", "standard");
+            // Songs saved before the one tuning setting remember only whether Chord Shapes used a standard neck
+            this.tuningView = this.getConfig("tuningView", null) ?? (this.getConfig("shapeTuning", null) === "standard" ? "standard" : "played");
             try {
                 if (localStorage.getItem("shapeOrder") === "inversion") {
                     this.shapeOrder = "inversion";
@@ -2317,9 +2377,11 @@ export default defineComponent({
             }
         },
 
-        setShapeTuning(value) {
-            this.shapeTuning = value;
-            this.setConfig("shapeTuning", value);
+        setTuningView(value) {
+            this.tuningView = value;
+            this.setConfig("tuningView", value);
+            this.refreshColors();
+            this.updateNoteNameProfile();
         },
 
         // Open strings of a staff as the pitches they sound, lowest first. This is the tuning the file declares (a tab of a
@@ -2331,13 +2393,6 @@ export default defineComponent({
                 return null;
             }
             return [...staff.tuning].reverse().map((pitch) => pitch - (staff.transpositionPitch || 0));
-        },
-
-        // Switch between naming keys and chords as played (shapes) and as heard (concert pitch)
-        setKeyView(view) {
-            this.keyView = view;
-            this.refreshColors();
-            this.updateNoteNameProfile();
         },
 
         // The note-name staff is part of the stave profile, so a changed shift or spelling needs a re-render
@@ -2769,11 +2824,14 @@ export default defineComponent({
             :can-reset="hasSavedLayout"
             :chords-on-tab="chordsOnTab"
             :note-names="noteNames"
-            :tuning-shift="tuningShiftValue"
-            :key-view="keyView"
+            :tuning-views="tuningFacts?.views ?? []"
+            :tuning-view="activeTuningView"
+            :tuning-hint="tuningFacts?.hint ?? ''"
+            :tuning-name="tab.tuning || ''"
             :parts-on="parts.mode !== 'off'"
             @open-parts="showParts = true"
-            @update:key-view="setKeyView"
+            @update:tuning-view="setTuningView"
+            @open-tuning-help="showTuningHelp = true"
             @toggle-chords-on-tab="toggleChordsOnTab()"
             @toggle-note-names="toggleNoteNames()"
             @update:mode="setLayoutMode"
@@ -2781,6 +2839,7 @@ export default defineComponent({
             @reset="resetLayout()"
         />
 
+        <TuningDialog v-model="showTuningHelp" :facts="tuningDialogFacts" />
         <PartsDialog
             v-model="showParts"
             :tracks="partInfo"
@@ -2838,6 +2897,9 @@ export default defineComponent({
                     :analysis="viewAnalysis"
                     :position="playPos"
                     :tuning="viewTuning"
+                    :tab-strings="trackTuning"
+                    :standard-note="activeTuningView === 'standard'"
+                    :tuning-name="tab.tuning || ''"
                     :playing="playingFrets"
                     :labels="fretLabels"
                     :caged="fretCaged"
@@ -2856,7 +2918,6 @@ export default defineComponent({
                     :shell-order="shapeOrder"
                     @update:string-set="setShapeStrings"
                     @update:shell-order="setShapeOrder"
-                    @update:tuning-mode="setShapeTuning"
                     @seek="seekToTick"
                 />
             </template>

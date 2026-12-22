@@ -14,6 +14,11 @@ const props = defineProps({
     position: { type: Object, default: () => ({ bar: 0, tick: 0 }) },
     // Open strings as MIDI notes, lowest first; null for a track with no strings (a piano, say)
     tuning: { type: Array, default: null },
+    // The tab's own tuning as it sounds (lowest first) and its name from the tab file ("Drop C"), for the tuning chip
+    tabStrings: { type: Array, default: null },
+    tuningName: { type: String, default: "" },
+    // The tuning setting is "Standard", which only Chord Shapes can follow (this neck lights the tab's own frets)
+    standardNote: { type: Boolean, default: false },
     // The notes sounding now: { string: 0 = lowest, fret: sounding fret counting the capo }
     playing: { type: Array, default: () => [] },
     // What each dot says: "degree" | "note" | "both"
@@ -107,6 +112,16 @@ watch(() => props.playing, (notes) => {
 
 const open = computed(() => (props.tuning?.length ? props.tuning : STANDARD));
 const rows = computed(() => open.value.length);
+
+// Not the six strings of a standard guitar: the CAGED shapes no longer fit the neck, and the strings are named on it
+const customTuning = computed(() => open.value.length !== STANDARD.length || open.value.some((pitch, i) => pitch !== STANDARD[i]));
+const flats = computed(() => (section.value ? keyUsesFlats(section.value.tonic, section.value.mode) : false));
+// Open strings as note names, lowest first
+const stringNames = computed(() => open.value.map((pitch) => pcName(mod12(pitch), flats.value)));
+// The chip says what the tab file says (sounding pitches), whatever the Shapes/Concert naming of the neck below
+const tabStringNames = computed(() => (props.tabStrings ?? open.value).map((pitch) => pcName(mod12(pitch), flats.value)));
+const shownAsShapes = computed(() => props.tabStrings && props.tabStrings.some((pitch, i) => pitch !== open.value[i]));
+const showCaged = computed(() => props.caged && !customTuning.value);
 const height = computed(() => TOP + rows.value * ROW_H + 28);
 
 const section = computed(() => (props.analysis ? segmentAtBar(props.analysis.key, props.position.bar) : null));
@@ -190,12 +205,21 @@ const modes = [
         <div class="bar">
             <span v-if="section" class="where">{{ keyName(section.tonic, section.mode) }}</span>
             <span v-else class="where">Analysing the tab…</span>
+            <span
+                v-if="tuning && customTuning"
+                class="tuning"
+                :title="`The tab's strings as they sound, lowest to highest.${shownAsShapes ? ` The neck below names them as a guitarist plays them in the Shapes view (${stringNames.join(' ')}).` : ''} The CAGED shapes assume standard tuning.`"
+            >
+                {{ tuningName || "Custom tuning" }} · {{ tabStringNames.join(" ") }}
+            </span>
+            <span class="hint" v-if="standardNote && customTuning" title="This neck lights the notes the tab plays, at the tab's own frets, so it cannot be shown on a standard neck">Standard applies to Chord Shapes: showing Played</span>
             <span class="hint" v-if="!tuning">This track has no strings: showing a guitar in standard tuning.</span>
             <button
                 class="caged"
-                :class="{ on: caged }"
-                :aria-pressed="caged"
-                :title="`The five CAGED shapes (C, A, G, E, D) of ${section ? keyName(cagedRoot, 'major') : 'the key'}, which slide up the neck and join end to end`"
+                :class="{ on: showCaged }"
+                :aria-pressed="showCaged"
+                :disabled="customTuning"
+                :title="customTuning ? 'The CAGED shapes only fit standard tuning' : `The five CAGED shapes (C, A, G, E, D) of ${section ? keyName(cagedRoot, 'major') : 'the key'}, which slide up the neck and join end to end`"
                 @click="emit('update:caged', !caged)"
             >
                 CAGED
@@ -227,7 +251,7 @@ const modes = [
             <rect :x="NUT" :y="TOP" :width="FRETS * FRET_W" :height="rows * ROW_H" class="wood" rx="3" />
             <rect :x="NUT - 5" :y="TOP" width="6" :height="rows * ROW_H" class="nut" />
             <!-- CAGED: faint bands of colour, one per shape, under the strings and notes -->
-            <g v-if="caged" class="caged-bands">
+            <g v-if="showCaged" class="caged-bands">
                 <g v-for="z in zones" :key="z.key">
                     <rect :x="bandX(z)" :y="TOP" :width="bandW(z)" :height="rows * ROW_H" :fill="z.color" class="band" />
                     <rect :x="bandX(z)" :y="TOP - 6" :width="bandW(z)" height="4" :fill="z.color" rx="2" class="cap" />
@@ -243,6 +267,9 @@ const modes = [
                 </template>
             </template>
             <line v-for="s in rows" :key="'s' + s" :x1="8" :x2="NUT + FRETS * FRET_W" :y1="rowY(s - 1)" :y2="rowY(s - 1)" class="string" :style="{ strokeWidth: 1 + (s <= 3 ? (4 - s) * 0.45 : 0) }" />
+
+            <!-- the open strings, named at the nut -->
+            <text v-for="(name, s) in stringNames" :key="'o' + s" :x="NUT - 54" :y="rowY(s)" class="open-name">{{ name }}</text>
 
             <text v-for="f in FRETS" :key="'n' + f" :x="fretX(f)" :y="TOP + rows * ROW_H + 19" class="fretno" :class="{ marked: INLAYS.includes(f) }">{{ f }}</text>
 
@@ -292,6 +319,15 @@ const modes = [
         opacity: 0.55;
     }
 
+    .tuning {
+        padding: 0 8px;
+        border: 1px solid rgba(255, 190, 60, 0.55);
+        border-radius: 8px;
+        background: rgba(255, 190, 60, 0.15);
+        font-size: 0.72rem;
+        font-weight: 600;
+    }
+
     .caged {
         margin-left: auto;
         padding: 1px 10px;
@@ -310,8 +346,13 @@ const modes = [
             font-weight: 600;
         }
 
-        &:hover {
+        &:hover:not(:disabled) {
             opacity: 1;
+        }
+
+        &:disabled {
+            opacity: 0.3;
+            cursor: default;
         }
     }
 
@@ -419,6 +460,15 @@ const modes = [
     font-size: 12px;
     font-weight: 700;
     text-anchor: middle;
+}
+
+.open-name {
+    fill: currentColor;
+    font-size: 12px;
+    font-weight: 600;
+    text-anchor: middle;
+    dominant-baseline: central;
+    opacity: 0.6;
 }
 
 .inlay {

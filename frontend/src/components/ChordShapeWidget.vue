@@ -20,7 +20,7 @@ const props = defineProps({
     // How the three shell shapes are ordered: "fret" (nearest the nut first) or "inversion" (root, 1st, 2nd)
     shellOrder: { type: String, default: "fret" },
 });
-const emit = defineEmits(["seek", "update:stringSet", "update:tuningMode", "update:shellOrder"]);
+const emit = defineEmits(["seek", "update:stringSet", "update:shellOrder"]);
 
 // The charts grow with the widget's height: a card is a chart and its shells side by side, drawn at `diagramScale`
 // (476 px wide at 1.35). The rest of a card (its title, captions and note colours) takes a fixed height.
@@ -345,12 +345,7 @@ function shift(by) {
                 <button :class="{ on: shellOrder === 'fret' }" @click="emit('update:shellOrder', 'fret')">Lowest fret</button>
                 <button :class="{ on: shellOrder === 'inversion' }" @click="emit('update:shellOrder', 'inversion')">Inversion</button>
             </div>
-            <div class="group" v-if="songTuning && !songIsStandard" role="group" aria-label="Tuning">
-                <span class="label">Tuning</span>
-                <button :class="{ on: tuningMode === 'standard' }" @click="emit('update:tuningMode', 'standard')">Standard</button>
-                <button :class="{ on: tuningMode === 'song' }" @click="emit('update:tuningMode', 'song')">{{ songTuningName || "Song's" }}</button>
-            </div>
-            <span v-else class="note">Standard tuning</span>
+            <span class="note">{{ tuningMode === "song" && songTuning && !songIsStandard ? songTuningName || "Song's tuning" : "Standard tuning" }}</span>
             <!-- The tint behind each shell shape is the same wherever it appears, so the shape can be told at a glance -->
             <div class="group key" aria-label="Shape colours" title="The colour behind a shell shape says which inversion it is">
                 <span class="chip inv-0">Root</span>

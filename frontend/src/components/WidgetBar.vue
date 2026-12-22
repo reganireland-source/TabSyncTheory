@@ -12,14 +12,21 @@ defineProps({
     // The two tab display options, also switchable inside the Tab widget; both places share one state
     chordsOnTab: { type: Boolean, default: false },
     noteNames: { type: Boolean, default: false },
-    // Semitones between how the guitar sounds and its shapes (0 in standard tuning, when there is nothing to choose)
-    tuningShift: { type: Number, default: 0 },
-    // How keys and chords are named: "shapes" (as played) or "concert" (as heard)
-    keyView: { type: String, default: "shapes" },
+    // How the guitar's tuning is shown everywhere: "sounding", "played" or "standard"; tuningViews lists the ones that
+    // differ for this song (fewer than two means nothing to choose), tuningHint says what the tuning is
+    tuningView: { type: String, default: "played" },
+    tuningViews: { type: Array, default: () => [] },
+    tuningHint: { type: String, default: "" },
+    tuningName: { type: String, default: "" },
     // A part plan is steering which track the tab shows
     partsOn: { type: Boolean, default: false },
 });
-const emit = defineEmits(["openParts", "toggle", "reset", "update:mode", "update:keyView", "toggleChordsOnTab", "toggleNoteNames"]);
+const tuningViewDefs = {
+    sounding: { label: "Sounding", title: "As it sounds: the strings, keys and chords you actually hear (concert pitch)" },
+    played: { label: "Played", title: "As a guitarist plays it: a guitar tuned down looks like standard tuning, other changes to the strings stay" },
+    standard: { label: "Standard", title: "Chord Shapes on a standard-tuned neck, wherever the song is tuned. The other widgets show Played" },
+};
+const emit = defineEmits(["openParts", "toggle", "reset", "update:mode", "update:tuningView", "openTuningHelp", "toggleChordsOnTab", "toggleNoteNames"]);
 </script>
 
 <template>
@@ -79,29 +86,24 @@ const emit = defineEmits(["openParts", "toggle", "reset", "update:mode", "update
             </button>
         </div>
 
-        <!-- Only for a guitar that is not in standard tuning: name keys and chords as played, or as they sound -->
-        <template v-if="tuningShift !== 0">
+        <!-- Only when the tuning offers a choice: how it is shown in every widget -->
+        <template v-if="tuningViews.length > 1">
             <span class="divider" aria-hidden="true"></span>
-            <div class="naming" role="group" aria-label="How keys and chords are named">
-                <span class="naming-label">Names</span>
+            <div class="naming" role="group" aria-label="How the guitar's tuning is shown" :title="tuningHint">
+                <span class="naming-label">{{ tuningName || "Tuning" }}</span>
                 <div class="seg">
                     <button
-                        :class="{ on: keyView === 'shapes' }"
-                        :aria-pressed="keyView === 'shapes'"
-                        title="As a guitarist plays them: keys and chords named as if the guitar were in standard tuning"
-                        @click="emit('update:keyView', 'shapes')"
+                        v-for="v in tuningViews"
+                        :key="v"
+                        :class="{ on: tuningView === v }"
+                        :aria-pressed="tuningView === v"
+                        :title="tuningViewDefs[v].title"
+                        @click="emit('update:tuningView', v)"
                     >
-                        Shapes
-                    </button>
-                    <button
-                        :class="{ on: keyView === 'concert' }"
-                        :aria-pressed="keyView === 'concert'"
-                        title="As they sound: the actual key you hear (concert pitch)"
-                        @click="emit('update:keyView', 'concert')"
-                    >
-                        Concert
+                        {{ tuningViewDefs[v].label }}
                     </button>
                 </div>
+                <button class="help" title="Explain tuning, capo and names, with examples" aria-label="Explain tuning, capo and names" @click="emit('openTuningHelp')">?</button>
             </div>
         </template>
 
@@ -241,6 +243,25 @@ $accent: rgb(80, 160, 255);
     align-items: center;
     gap: 3px;
     padding: 2px 4px 0;
+
+    .help {
+        width: 18px;
+        height: 18px;
+        padding: 0;
+        border: 1px solid rgba(128, 128, 128, 0.5);
+        border-radius: 50%;
+        background: none;
+        color: inherit;
+        font-size: 0.7rem;
+        font-weight: 700;
+        line-height: 1;
+        opacity: 0.65;
+        cursor: pointer;
+
+        &:hover {
+            opacity: 1;
+        }
+    }
 
     .naming-label {
         font-size: 0.66rem;
