@@ -121,3 +121,16 @@ Three ways a chosen sync could be undone, now closed:
 - The song page saved the sync it had loaded whenever the offset watcher fired, which could undo a sync saved from another window. It now reads the server first and refuses to overwrite a different one, and says so when it is brought back to the front.
 
 Every save is also read back from the server, tried once more if it did not stay, and reported in the picker ("Sync approach loaded: Follow the drums").
+
+## A long drumless intro (Pink Maggit)
+
+Pink Maggit opens with 36 bars (139 s) of slow, drifting guitar at 62 BPM, with no drums, then a full kit. The saved sync scored "poor" (hit rate 0.23 against 0.18 by chance, drift 111 ms). The line itself was right; the measure was not.
+
+- **The line is right.** Offset 24.213 s puts the tab's first kick at 163.6 s, and the recording's first kick or snare is at 163.61 s. A direct fit of the kick and snare hits finds the same offset as its best.
+- **The score was measured on every onset.** Chance is 0.18 there, the 36 drone bars give almost no clear onsets, and a soft chord is as hard to place as a wrong one. Nothing in the first third of the song could raise the score.
+- **The drum fit was good but thrown away.** Following the drums, anchored on the engine's line, scores a hit rate of 0.86 against 0.63 by chance on the snare and kick hits (drift 30 ms, spread 14 ms), where the plain line scores 0.69 against 0.59 (drift 37 ms). The lift over chance is 0.239, just under the 0.25 needed to keep it, so every method was judged on all onsets instead. With 517 kick hits in the tab, chance on this song is already 0.63, so a fixed lift is a harsher test than on a song with sparse drums.
+- **Without the engine's line, drums pick the wrong loop.** Run alone, the drum search is limited to offsets under 20 s and chose a line about 7 s early, one of several offsets that fit a repeating pattern nearly as well. The drumless intro cannot tell loops apart here, but the first kick entering where the audio's first kick enters can.
+- **The warp (chroma) path is not trustworthy on a drone.** Its global fit agrees (24.47 s) with a weak peak (z 2.4), but the path wandered 5 to 9 s from the line through the intro, because a drone's chroma barely changes and there is nothing to hold it.
+- **Not verified:** whether bars 1 to 36 sit right. Nothing in them can be measured with onsets. Also bars 93 to 100 are about 200 ms off on the plain line (the drum refinement brings them in), and what the recording does in its first 24 s before the tab starts.
+
+**Changed:** a drum fit is now kept when it lifts above chance by 0.25 *or* closes at least half of the gap between chance and a perfect score (`drums_trusted` in `candidates.py`). Across the ten library songs I re-ran, this keeps every song that was accepted and adds only Pink Maggit (the rejected others close 0.28 to 0.42 of the gap). Pink Maggit now recommends following the drums: 0.86 against 0.62 by chance, spread 15 ms, drift 28 ms, against 0.69 for the plain line. This rests on ten songs, so treat the 0.5 as a starting point. The saved sync is not changed until auto-sync is run again on the recording.

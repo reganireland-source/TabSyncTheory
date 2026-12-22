@@ -34,6 +34,12 @@ import warp_sync
 _now = {"stage": "starting", "pct": 0, "to": 5, "msg": "Starting"}
 
 
+def drums_trusted(m):
+    """Whether a drum fit lifts clearly above chance: by a fixed amount, or by half of what a perfect fit could."""
+    lift = m["hitRate"] - m["chance"]
+    return lift >= DRUMS_MIN_LIFT or lift >= DRUMS_MIN_SHARE * (1.0 - m["chance"])
+
+
 def progress(stage, pct, to, msg, **extra):
     _now.update(stage=stage, pct=pct, to=to, msg=msg)
     print("@@" + json.dumps({"type": "stage", **_now, **extra}), file=sys.stderr, flush=True)
@@ -66,6 +72,9 @@ def level_of(hit, chance, spread, drift):
 # The drum method only counts when it clearly lines the drums up: this far above chance, judged on the hits it did
 # not fit. On a recording where guitars muddy the snare and kick it has too little to go on.
 DRUMS_MIN_LIFT = 0.25
+# A song with a dense drum part has a high chance rate, so a fixed lift is harsh on it (Pink Maggit: 0.86 against 0.62 by
+# chance). Take a fit that closes at least this share of the gap between chance and a perfect score instead.
+DRUMS_MIN_SHARE = 0.5
 
 
 def points_text(points):
@@ -156,7 +165,7 @@ def main():
 
     progress("compare", 97, 99, "Comparing the methods")
     # A weak drum fit says nothing: leave it out, and judge everything on the general onsets as before
-    weak = [c for c in out if c["id"] == "drums" and c["metrics"]["hitRate"] - c["metrics"]["chance"] < DRUMS_MIN_LIFT]
+    weak = [c for c in out if c["id"] == "drums" and not drums_trusted(c["metrics"])]
     skipped = None
     if weak:
         m = weak[0]["metrics"]
