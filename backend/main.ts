@@ -43,7 +43,7 @@ import { applyExactSync, listSourcesForTab } from "./songsterr/reference-sync.ts
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { cleanParams, refineSync, syncAccuracyReport } from "./sync/accuracy.ts";
-import { syncCandidates } from "./sync/candidates.ts";
+import { readStoredReport, removeStoredReport, syncCandidates } from "./sync/candidates.ts";
 import { fetchLyrics, getLyrics, saveLyrics } from "./lyrics.ts";
 import { retimeLyrics, timeLyricsFromTab } from "./lyrics-from-tab.ts";
 import { getLayout, LayoutSchema, parseLayoutMode, resetLayout, saveLayout } from "./layout.ts";
@@ -668,7 +668,20 @@ export async function main() {
         }
     });
 
-    // Every sync method measured on this recording, to choose between (nothing is saved)
+    // The results of the last measuring of this recording, or null when it has not been measured
+    app.get("/api/tab/:id/audio/:filename/sync-candidates", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.param("filename");
+            checkFilename(filename);
+            return c.json({ ok: true, report: await readStoredReport(c.req.param("id"), filename) });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Every sync method measured on this recording, to choose between. The results are kept beside the recording
+    // (replacing the last ones); no sync is saved.
     app.post("/api/tab/:id/audio/:filename/sync-candidates", async (c) => {
         try {
             await checkLogin(c);
@@ -804,6 +817,7 @@ export async function main() {
             const tab = await getTab(id);
             const filename = c.req.param("filename");
             await removeAudio(tab, filename);
+            await removeStoredReport(id, filename);
 
             return c.json({
                 ok: true,

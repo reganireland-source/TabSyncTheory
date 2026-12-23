@@ -36,6 +36,8 @@ export interface CandidateReport {
     tabHasDrums: boolean;
     tabBpm: number;
     hasRepeats: boolean;
+    /** When this was measured (ISO): set on a report that has been stored */
+    measuredAt?: string;
 }
 
 /** What the worker says while it runs: which stage, how far along, and (once) the recording's waveform */
@@ -48,6 +50,26 @@ export interface SyncProgress {
     wave?: number[];
     seconds?: number;
     bars?: number;
+}
+
+/**
+ * The results of the last measuring of one recording, kept beside it so the scores can be looked at again, and the methods
+ * compared, without running the analysis. It is only ever replaced by measuring again.
+ */
+function resultsPath(tabId: string, filename: string): string {
+    return path.join(tabDir, tabId, `${path.parse(filename).name}.sync-results.json`);
+}
+
+export async function readStoredReport(tabId: string, filename: string): Promise<CandidateReport | null> {
+    try {
+        return JSON.parse(await Deno.readTextFile(resultsPath(tabId, filename))) as CandidateReport;
+    } catch {
+        return null;
+    }
+}
+
+export async function removeStoredReport(tabId: string, filename: string): Promise<void> {
+    await Deno.remove(resultsPath(tabId, filename)).catch(() => {});
 }
 
 export async function syncCandidates(tabId: string, filename: string, onProgress?: (p: SyncProgress) => void): Promise<CandidateReport> {
@@ -100,7 +122,10 @@ export async function syncCandidates(tabId: string, filename: string, onProgress
             const p = Math.min(0.95, Math.max(0.02, c.metrics.chance));
             return { ...c, z: Math.round(((c.metrics.hitRate - p) / Math.sqrt((p * (1 - p)) / n)) * 10) / 10 };
         });
-        return { ...raw, candidates, tabBpm: timeline.bpm, hasRepeats: timeline.hasRepeats };
+        const report: CandidateReport = { ...raw, candidates, tabBpm: timeline.bpm, hasRepeats: timeline.hasRepeats, measuredAt: new Date().toISOString() };
+        // Written only now the run has succeeded, so a failed or stopped run leaves the earlier results alone
+        await Deno.writeTextFile(resultsPath(tabId, filename), JSON.stringify(report)).catch(() => {});
+        return report;
     } finally {
         await Deno.remove(tmpTimeline).catch(() => {});
     }

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { baseURL } from "../app.js";
 import SyncCheck from "./SyncCheck.vue";
 import AnalysisProgress from "./AnalysisProgress.vue";
@@ -95,6 +95,27 @@ const statusTime = computed(() => (props.status?.at ? new Date(props.status.at).
 const report = ref(null);
 const analysing = ref(false);
 const error = ref("");
+
+// The results of the last measuring are kept on the server: show them again without running it
+async function loadStored() {
+    const filename = props.audio.filename;
+    try {
+        const res = await fetch(`${baseURL}/api/tab/${props.tabId}/audio/${encodeURIComponent(filename)}/sync-candidates`, { credentials: "include" });
+        const data = res.ok ? await res.json() : null;
+        // Not if the person has moved on to another recording, or has measured again meanwhile
+        if (data?.report && props.audio.filename === filename && !report.value) {
+            report.value = data.report;
+        }
+    } catch {
+        // nothing stored, or the server did not answer: the picker just shows "not measured"
+    }
+}
+onMounted(loadStored);
+watch(() => props.audio.filename, () => {
+    report.value = null;
+    loadStored();
+});
+const measuredOn = computed(() => (report.value?.measuredAt ? new Date(report.value.measuredAt).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : ""));
 
 const candidate = (id) => report.value?.candidates.find((c) => c.id === id) ?? null;
 
@@ -287,7 +308,10 @@ const missingWhy = (o) => {
             </button>
         </div>
 
-        <div v-if="report" class="basis dim">Every method is scored on {{ report.judgedOn === "drums" ? "the tab's snare and kick hits, the ones it was not fitted to" : "the tab's onsets it was not fitted to" }}.</div>
+        <div v-if="report" class="basis dim">
+            Every method is scored on {{ report.judgedOn === "drums" ? "the tab's snare and kick hits, the ones it was not fitted to" : "the tab's onsets it was not fitted to" }}.
+            <template v-if="measuredOn">Measured {{ measuredOn }}; the scores are kept until you measure again.</template>
+        </div>
 
         <div class="chosen">
             <div class="about">
