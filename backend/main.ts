@@ -70,7 +70,7 @@ export async function main() {
     try {
         const added = await seedDrills();
         if (added.length > 0) {
-            console.log(`Drill Dog: added ${added.length} drills`);
+            console.log(`Drill Dog: added or updated ${added.length} drills`);
         }
     } catch (e) {
         console.warn("Drill Dog seeding failed:", e);

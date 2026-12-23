@@ -39,6 +39,8 @@ export const DrillSchema = z.object({
     // Loops of the drill before the comfort check
     loops: z.number().default(4),
     plays: z.number().default(0),
+    // Hash of the catalogue's notes this file was built from, so a changed drill is rebuilt (progress is kept)
+    texHash: z.string().optional(),
     lastPlayedAt: z.iso.datetime().optional(),
     lastVerdict: DrillVerdictSchema.optional(),
     history: z.array(z.object({ at: z.iso.datetime(), bpm: z.number(), verdict: DrillVerdictSchema })).default([]),

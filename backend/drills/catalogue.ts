@@ -1128,4 +1128,17 @@ const MORE_DRILLS: DrillDef[] = [
     ),
 ];
 
-export const DRILLS: DrillDef[] = [...CORE_DRILLS, ...MORE_DRILLS];
+/** A drill is repeated until it runs at least this many bars: a short pattern needs time to settle into the hands */
+export const MIN_DRILL_BARS = 8;
+
+/** Repeat a drill's bars (each is a self-contained line) until it is at least MIN_DRILL_BARS long */
+export function lengthen(tex: string, minBars = MIN_DRILL_BARS): string {
+    const lines = tex.split("\n");
+    const first = lines.findIndex((l) => l.startsWith(":"));
+    const header = lines.slice(0, first);
+    const body = lines.slice(first).filter((l) => l.trim() !== "");
+    const reps = Math.ceil(minBars / body.length);
+    return [...header, ...Array.from({ length: Math.max(1, reps) }, () => body).flat()].join("\n") + "\n";
+}
+
+export const DRILLS: DrillDef[] = [...CORE_DRILLS, ...MORE_DRILLS].map((d) => ({ ...d, tex: lengthen(d.tex) }));

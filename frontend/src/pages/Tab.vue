@@ -555,6 +555,9 @@ export default defineComponent({
             }
             this.api.isLooping = this.isLooping;
             this.setConfig("isLooping", this.isLooping);
+            if (this.drill) {
+                this.setConfig("drillLooping", this.isLooping);
+            }
         },
 
         speed(newVal) {
@@ -871,7 +874,8 @@ export default defineComponent({
             if (!this.drill) {
                 return;
             }
-            this.isLooping = true;
+            // A drill is one pass by default; Loop turns on the repeated round, and is remembered for the drill
+            this.isLooping = this.getConfig("drillLooping", false);
             this.enableCountIn = true;
             this.enableMetronome = true;
             this.autoProgress = false;
@@ -886,12 +890,33 @@ export default defineComponent({
 
         // The last loop is done: stop, back to the start, and ask how it felt
         finishDrillRound() {
+            this.drillCheck = { bpm: Number(this.speed) || this.drill.bpm, saved: null };
             this.playing = false;
             if (this.api) {
+                // Stop alphaTab restarting the loop under the box, then park at the start once it has settled
+                this.api.isLooping = false;
                 this.api.pause();
-                this.api.tickPosition = 0;
+                setTimeout(() => {
+                    if (this.api && this.drillCheck) {
+                        this.api.pause();
+                        this.api.tickPosition = 0;
+                    }
+                }, 0);
             }
-            this.drillCheck = { bpm: Number(this.speed) || this.drill.bpm, saved: null };
+        },
+
+        // Back to looping for the next round
+        resumeDrillLooping() {
+            this.drillCheck = null;
+            this.drillLoops = 0;
+            if (this.api) {
+                this.api.isLooping = this.isLooping;
+            }
+        },
+
+        // Close the box without rating the round
+        drillSkip() {
+            this.resumeDrillLooping();
         },
 
         async answerDrill(verdict) {
@@ -921,8 +946,7 @@ export default defineComponent({
 
         // After the check: go again at the saved BPM, or on to another drill
         drillAgain() {
-            this.drillCheck = null;
-            this.drillLoops = 0;
+            this.resumeDrillLooping();
             this.speed = this.tab.drill.bpm;
         },
 
@@ -1134,6 +1158,8 @@ export default defineComponent({
          */
         needsCustomCountIn() {
             return (
+                // A drill counts in on the Web Audio clock: every beat lands, where alphaTab's own can lose the first
+                !!this.drill ||
                 this.currentAudio.startsWith("audio-") ||
                 this.currentAudio.startsWith("youtube-") ||
                 this.currentAudio === "backingTrack"
@@ -1149,7 +1175,7 @@ export default defineComponent({
             if (!this.api) {
                 return;
             }
-            this.api.countInVolume = this.enableCountIn && this.currentAudio === "synth" ? 1 : 0;
+            this.api.countInVolume = this.enableCountIn && this.currentAudio === "synth" && !this.drill ? 1 : 0;
         },
 
         /**
@@ -1586,12 +1612,14 @@ export default defineComponent({
 
                 this.api.playerFinished.on(() => {
                     // Drill Dog: the round ends after its set number of loops
-                    if (this.drill && this.isLooping) {
+                    if (this.drill) {
+                        // One pass is a round; with Loop on, a round is the drill's set number of loops
                         this.drillLoops += 1;
-                        if (this.drillLoops >= this.drill.loops) {
+                        if (!this.isLooping || this.drillLoops >= this.drill.loops) {
                             this.finishDrillRound();
-                            return;
                         }
+                        // The loops in between run on alphaTab's own seamless loop: no pause, no second count-in
+                        return;
                     }
                     if (!this.isLooping) {
                         this.playing = false;
@@ -3009,7 +3037,8 @@ export default defineComponent({
             <span class="cat">{{ drill.category }}</span>
             <span class="round">
                 <b>{{ speed }}</b> BPM
-                <span class="loops">Loop {{ Math.min(drillLoops + 1, drill.loops) }} of {{ drill.loops }}</span>
+                <span class="loops" v-if="isLooping">Loop {{ Math.min(drillLoops + 1, drill.loops) }} of {{ drill.loops }}</span>
+                <span class="loops" v-else>One pass. Turn Loop on to repeat it {{ drill.loops }} times.</span>
             </span>
             <span class="how">{{ drill.how }}</span>
         </div>
@@ -3149,7 +3178,7 @@ export default defineComponent({
             <div class="drill-check" role="dialog" aria-modal="true" aria-label="How did that feel">
                 <template v-if="drillCheck.saved === null">
                     <h3>How did <b>{{ drillCheck.bpm }} BPM</b> feel?</h3>
-                    <p class="sub">{{ drill.loops }} loops of {{ tab.title }}</p>
+                    <p class="sub">{{ isLooping ? `${drill.loops} loops of` : "One pass of" }} {{ tab.title }}</p>
                     <div class="choices">
                         <button class="choice drop" :disabled="drillSaving" @click="answerDrill('drop')">
                             <span class="what">Too fast</span>
@@ -3159,11 +3188,12 @@ export default defineComponent({
                             <span class="what">Nearly there</span>
                             <span class="to">Stay at {{ drillCheck.bpm }}</span>
                         </button>
-                        <button class="choice progress" :disabled="drillSaving" @click="answerDrill('progress')">
+                        <button class="choice level-up" :disabled="drillSaving" @click="answerDrill('progress')">
                             <span class="what">Comfortable</span>
                             <span class="to">Progress to {{ drillCheck.bpm + 3 }}</span>
                         </button>
                     </div>
+                    <button class="skip" @click="drillSkip()">Skip, don't rate this round</button>
                 </template>
                 <template v-else>
                     <h3>Saved. Next time: <b>{{ drillCheck.saved }} BPM</b></h3>
@@ -4115,9 +4145,23 @@ $padding: 20px;
             background: rgba(232, 163, 61, 0.14);
         }
 
-        &.progress:hover {
+        &.level-up:hover {
             border-color: #3fb97a;
             background: rgba(63, 185, 122, 0.14);
+        }
+    }
+
+    .skip {
+        margin-top: 14px;
+        border: 0;
+        background: none;
+        color: inherit;
+        font-size: 0.78rem;
+        opacity: 0.5;
+        cursor: pointer;
+
+        &:hover {
+            opacity: 0.9;
         }
     }
 

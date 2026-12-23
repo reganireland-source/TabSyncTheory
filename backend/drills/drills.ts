@@ -4,7 +4,7 @@
  */
 import * as alphaTab from "../songsterr/alphatab.ts";
 import { DrillCategory, DrillSchema, DrillVerdict, TabInfo } from "../zod.ts";
-import { createTab, getAllTabs, updateConfigJSON } from "../tab.ts";
+import { createTab, getAllTabs, getTabFilePath, updateConfigJSON } from "../tab.ts";
 import { DRILLS, DrillDef } from "./catalogue.ts";
 
 export const BPM_STEP = 3;
@@ -30,29 +30,51 @@ export function buildDrillFile(def: DrillDef): Uint8Array {
     return new alphaTab.exporter.Gp7Exporter().export(score, settings);
 }
 
-/** Add any catalogue drills that are not tabs yet. Existing drills, and the BPM they have reached, are left alone. */
+const texHash = async (tex: string): Promise<string> => {
+    const bytes = new TextEncoder().encode(tex);
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join("").slice(0, 16);
+};
+
+/**
+ * Add any catalogue drills that are not tabs yet, and rebuild the ones whose notes have changed since they were made.
+ * The BPM a drill has reached, and its history, are never touched.
+ */
 export async function seedDrills(): Promise<string[]> {
-    const have = new Set((await getAllTabs()).map((t) => t.drill?.slug).filter(Boolean));
-    const added: string[] = [];
+    const existing = new Map((await getAllTabs()).filter((t) => t.drill).map((t) => [t.drill!.slug, t]));
+    const changed: string[] = [];
     for (const def of DRILLS) {
-        if (have.has(def.slug)) {
-            continue;
-        }
-        const id = await createTab(buildDrillFile(def), "gp", def.title, CATEGORY_LABEL[def.category], `${def.slug}.alphatex`);
-        await updateConfigJSON(id, async (config) => {
-            config.tab.drill = DrillSchema.parse({
-                slug: def.slug,
-                category: def.category,
-                summary: def.summary,
-                how: def.how,
-                startBpm: def.startBpm,
-                bpm: def.startBpm,
-                loops: def.loops,
+        const hash = await texHash(def.tex);
+        const tab = existing.get(def.slug);
+        if (!tab) {
+            const id = await createTab(buildDrillFile(def), "gp", def.title, CATEGORY_LABEL[def.category], `${def.slug}.alphatex`);
+            await updateConfigJSON(id, async (config) => {
+                config.tab.drill = DrillSchema.parse({
+                    slug: def.slug,
+                    category: def.category,
+                    summary: def.summary,
+                    how: def.how,
+                    startBpm: def.startBpm,
+                    bpm: def.startBpm,
+                    loops: def.loops,
+                    texHash: hash,
+                });
             });
-        });
-        added.push(def.slug);
+            changed.push(def.slug);
+        } else if (tab.drill!.texHash !== hash) {
+            await Deno.writeFile(getTabFilePath(tab), buildDrillFile(def));
+            await updateConfigJSON(tab.id, async (config) => {
+                const drill = config.tab.drill!;
+                drill.texHash = hash;
+                drill.summary = def.summary;
+                drill.how = def.how;
+                drill.startBpm = def.startBpm;
+                drill.loops = def.loops;
+            });
+            changed.push(def.slug);
+        }
     }
-    return added;
+    return changed;
 }
 
 export async function listDrills(): Promise<TabInfo[]> {
