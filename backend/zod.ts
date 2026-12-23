@@ -89,6 +89,8 @@ export const SyncAccuracySchema = z.object({
     driftMs: z.number().optional(),
     // What the hit rate counts: "drums" (the tab's snare and kick hits) or "onsets" (every note)
     basis: z.enum(["drums", "onsets"]).optional(),
+    // Where a sync came from when it was not measured here: "songsterr:<videoId>" for Songsterr's own bar times
+    source: z.string().optional(),
 });
 export type SyncAccuracy = z.infer<typeof SyncAccuracySchema>;
 

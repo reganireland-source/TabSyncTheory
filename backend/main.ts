@@ -39,7 +39,7 @@ import { socketIO } from "./socket.ts";
 import * as cheerio from "cheerio";
 import { getSeparateJob, isModelInstalled, isOrtInstalled, isSeparateBusy, startMute, startSeparate } from "./separate.ts";
 import { importTabFromUrl } from "./songsterr/import-tab.ts";
-import { applyExactSync, listSourcesForTab } from "./songsterr/reference-sync.ts";
+import { applyExactSync, applyExactSyncToAudio, listSourcesForTab } from "./songsterr/reference-sync.ts";
 import { downloadAudioToTab, downloadSpotifyToTab, searchSpotify, searchYoutube } from "./audio-import.ts";
 import { autoSyncAudio } from "./sync/auto-sync.ts";
 import { cleanParams, refineSync, syncAccuracyReport } from "./sync/accuracy.ts";
@@ -780,6 +780,22 @@ export async function main() {
                 ok: true,
                 ...result,
             });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Lock a recording the tab already has to Songsterr's timing for one video (no download)
+    app.post("/api/tab/:id/audio/:filename/songsterr-exact", async (c) => {
+        try {
+            await checkLogin(c);
+            const filename = c.req.param("filename");
+            checkFilename(filename);
+            const videoId = ((await c.req.json()) as { videoId?: unknown })?.videoId;
+            if (typeof videoId !== "string" || !/^[A-Za-z0-9_-]{6,}$/.test(videoId)) {
+                throw new Error("A valid videoId is required");
+            }
+            return c.json({ ok: true, ...await applyExactSyncToAudio(c.req.param("id"), filename, videoId) });
         } catch (e) {
             return generalError(c, e);
         }

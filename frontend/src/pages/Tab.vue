@@ -28,6 +28,7 @@ import LegendWidget from "../components/LegendWidget.vue";
 import ChordShapeWidget from "../components/ChordShapeWidget.vue";
 import WidgetBar from "../components/WidgetBar.vue";
 import IconToggle from "../components/IconToggle.vue";
+import DegreeKey from "../components/DegreeKey.vue";
 import FretboardWidget from "../components/FretboardWidget.vue";
 import SyncBadge from "../components/SyncBadge.vue";
 import NextLyricWidget from "../components/NextLyricWidget.vue";
@@ -37,6 +38,7 @@ import { DEGREE_COLORS, OUTSIDE_COLOR, rolesAt } from "../theory/roles.ts";
 import { analyzeScore, barSegments } from "../theory/analyze.ts";
 import { shiftAnalysis, tuningShift } from "../theory/transpose.ts";
 import { normalisePlan, readPartTracks, suggestPlan, trackForBar } from "../theory/parts.ts";
+import { attachPartsTrack } from "../theory/composite.ts";
 import { keyUsesFlats, mod12, pcName } from "../theory/pitch.ts";
 import { STANDARD_TUNING } from "../theory/shapes.ts";
 import { noteNamesProfile } from "../note-names.ts";
@@ -75,7 +77,7 @@ export default defineComponent({
 
     youtubePlayer: null,
 
-    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, FretboardWidget, SyncBadge, NextLyricWidget, PartsDialog, TuningDialog },
+    components: { FontAwesomeIcon, BDropdownDivider, BDropdownItem, BDropdown, LyricsPanel, WidgetGrid, KeyWidget, ChordWidget, LegendWidget, ChordShapeWidget, WidgetBar, IconToggle, DegreeKey, FretboardWidget, SyncBadge, NextLyricWidget, PartsDialog, TuningDialog },
     emits: ["setFixedHeader"],
     data() {
         return {
@@ -116,6 +118,8 @@ export default defineComponent({
             noteNames: false,
             // Chord names above the tab staff, as in standard notation (remembered per song). Numerals are opt-in.
             chordsOnTab: true,
+            // The strip of note colours beside the tab
+            degreeKey: true,
             chordNumeralsOnTab: false,
             // Key and chord analysis of the whole song, and where playback is (for the Key and Chords widgets)
             analysis: null,
@@ -140,6 +144,9 @@ export default defineComponent({
             nextLyricLines: 2,
             partInfo: [],
             partSwitching: false,
+            // Index of the whole-song track the plan is drawn on (-1: none made yet), and the plan it was made from
+            partsTrack: -1,
+            partsKey: "",
             showParts: false,
             showTuningHelp: false,
             // Whether the fretboard shows the CAGED shapes
@@ -286,6 +293,20 @@ export default defineComponent({
         // The shift in force for the names on screen
         viewShift() {
             return this.keyView === "shapes" ? this.tuningShiftValue : 0;
+        },
+
+        // The colours drawn on the strip's toggle
+        degreeSwatches() {
+            return DEGREE_COLORS.slice(0, 4);
+        },
+
+        // Which colouring the strip beside the tab explains: the tab staff's, else the note-name staff's when it is shown
+        degreeKeyMode() {
+            const colours = ["key", "chord"];
+            if (colours.includes(this.colorTab)) {
+                return this.colorTab;
+            }
+            return this.noteNames && colours.includes(this.colorNotes) ? this.colorNotes : null;
         },
 
         // The suggested plan: worked out from the track names and what each track plays
@@ -627,6 +648,7 @@ export default defineComponent({
         this.tabID = this.$route.params.id;
             this.noteNames = this.getConfig("noteNames", false);
             this.chordsOnTab = this.getConfig("chordsOnTab", true);
+            this.degreeKey = this.getConfig("degreeKey", true);
             this.chordNumeralsOnTab = this.getConfig("chordNumeralsOnTab", false);
             // Songs saved before the one tuning setting remember only whether Chord Shapes used a standard neck
             this.tuningView = this.getConfig("tuningView", null) ?? (this.getConfig("shapeTuning", null) === "standard" ? "standard" : "played");
@@ -1453,6 +1475,9 @@ export default defineComponent({
                         });
                     });
 
+                    // A new score has no whole-song parts track yet
+                    this.partsTrack = -1;
+                    this.partsKey = "";
                     this.selectedTrack = trackID;
                     this.partInfo = markRaw(readPartTracks(score, this.tracks.map((t) => t.name)));
 
@@ -1741,6 +1766,11 @@ export default defineComponent({
             try {
                 localStorage.setItem("fretLabels", value);
             } catch { /* the choice just isn't remembered */ }
+        },
+
+        toggleDegreeKey() {
+            this.degreeKey = !this.degreeKey;
+            this.setConfig("degreeKey", this.degreeKey);
         },
 
         toggleChordsOnTab() {
@@ -2574,19 +2604,75 @@ export default defineComponent({
             this.setConfig("parts", this.parts);
         },
 
-        // Show the track the plan names for the bar being played, when it is not the one on screen
-        followParts() {
-            if (!this.api?.score || !this.activePlan || this.partSwitching) {
+        // Draw the plan on one whole-song track, each bar from the part the plan names, tinted by part. When that cannot be
+        // made, fall back to switching tracks as the playing bar crosses into another part.
+        async followParts() {
+            const score = this.api?.score;
+            if (!score || this.partSwitching) {
                 return;
             }
-            const want = trackForBar(this.activePlan, this.playPos.bar, this.selectedTrack);
-            if (want === this.selectedTrack || !this.api.score.tracks[want]) {
+            const plan = this.activePlan;
+            if (!plan) {
+                // Parts switched off: leave the whole-song track for a real one
+                if (this.partsTrack >= 0 && this.selectedTrack === this.partsTrack) {
+                    this.partSwitching = true;
+                    try {
+                        await this.changeTrack(trackForBar(plan ?? { segments: [] }, 0, this.getConfig("trackID", 0)), { follow: true });
+                    } finally {
+                        this.partSwitching = false;
+                    }
+                }
+                return;
+            }
+            if (await this.showPartsTrack(plan)) {
+                return;
+            }
+            const want = trackForBar(plan, this.playPos.bar, this.selectedTrack);
+            if (want === this.selectedTrack || !score.tracks[want]) {
                 return;
             }
             this.partSwitching = true;
             this.changeTrack(want, { follow: true }).finally(() => {
                 this.partSwitching = false;
             });
+        },
+
+        // Make (or remake) the whole-song track for the plan and show it. False when it could not be made.
+        async showPartsTrack(plan) {
+            const key = JSON.stringify(plan);
+            if (this.partsTrack >= 0 && this.partsKey === key && this.selectedTrack === this.partsTrack) {
+                return true;
+            }
+            const score = this.api.score;
+            this.partSwitching = true;
+            try {
+                // A drum kit cannot be drawn alongside: get onto the first part's track before adding to the score
+                if (this.isDrum()) {
+                    await this.changeTrack(trackForBar(plan, 0), { follow: true });
+                }
+                const names = new Map(this.partInfo.map((t) => [t.index, t.name]));
+                const made = attachPartsTrack(alphaTab, score, plan, names, this.partsTrack);
+                if (!made) {
+                    return false;
+                }
+                this.partsTrack = made.index;
+                this.partsKey = key;
+                this.selectedTrack = made.index;
+                try {
+                    this.api.changeTrackMute([score.tracks[made.index]], true);
+                } catch (e) {
+                    // the track is on its own silent channel anyway
+                }
+                this.applyColors(score);
+                this.applyChordOverlay(score);
+                this.api.renderTracks([score.tracks[made.index]]);
+                return true;
+            } catch (e) {
+                console.error("Whole-song parts track failed", e);
+                return false;
+            } finally {
+                this.partSwitching = false;
+            }
         },
 
         showList(type) {
@@ -2862,10 +2948,16 @@ export default defineComponent({
                     <!-- Options that change what the tab shows live here, not in the playback toolbar -->
                     <div class="tab-options">
                         <IconToggle name="chordNames" :on="chordsOnTab" title="Chord names above the tab staff: amber ones were worked out from the notes, the others are written in the tab" @click="toggleChordsOnTab()" />
+                        <button class="degree-toggle" :class="{ on: degreeKey }" role="switch" :aria-checked="degreeKey" title="Show the note colours beside the tab" aria-label="Show the note colours beside the tab" @click="toggleDegreeKey()">
+                            <i v-for="c in degreeSwatches" :key="c" :style="{ background: c }"></i>
+                        </button>
                         <IconToggle name="noteNames" :on="noteNames" title="Note names on a staff under the tab" @click="toggleNoteNames()" />
                     </div>
-                    <div class="tab-scroll" ref="tabScroll">
-                        <div ref="bassTabContainer" v-pre></div>
+                    <div class="tab-body">
+                        <DegreeKey v-if="degreeKey && degreeKeyMode" :mode="degreeKeyMode" />
+                        <div class="tab-scroll" ref="tabScroll">
+                            <div ref="bassTabContainer" v-pre></div>
+                        </div>
                     </div>
                 </div>
             </template>
@@ -2944,17 +3036,18 @@ export default defineComponent({
             <div class="scroll">
                 <div class="track-selector selector" ref="trackSelector">
                     <div class="button" @click='showList("track")'>
-                        <span v-if="tracks.length > 0">{{ tracks[selectedTrack].name }}</span>
+                        <span v-if="tracks.length > 0">{{ selectedTrack === partsTrack ? "Parts (whole song)" : tracks[selectedTrack].name }}</span>
                         <span v-else>Loading...</span>
                     </div>
                 </div>
 
                 <div class="audio-selector selector" ref="audioSelector">
                     <div class="button" @click='showList("audio")'>
-                        Audio
+                        Audio and Sync
                     </div>
                 </div>
                 <SyncBadge :accuracy="currentSyncAccuracy" />
+                <span class="dock-sep"></span>
 
                 <button class="btn btn-warning" @click="playFromHighlightedRange()" v-if="playbackRange">
                     <font-awesome-icon :icon='["fas", "play"]' />
@@ -2983,6 +3076,7 @@ export default defineComponent({
                 <button class="btn btn-secondary" title="Forward a bar" @click="forwardBar()">
                     <font-awesome-icon :icon='["fas", "forward"]' />
                 </button>
+                <span class="dock-sep"></span>
                 <button class="btn btn-secondary" @click="loop()" :class="{ active: isLooping }">
                     <font-awesome-icon :icon='["fas", "check"]' v-if="isLooping" />
                     Loop
@@ -2996,6 +3090,7 @@ export default defineComponent({
                     Metronome
                 </button>
 
+                <span class="dock-sep"></span>
                 <div class="select-percentage">
                     Speed: <input type="number" class="form-control" min="0" max="1000" step="1" v-model="speed" /> (%)
                 </div>
@@ -3028,35 +3123,35 @@ export default defineComponent({
             </div>
 
             <div class="audio-list list" v-if="showAudioList" ref="audioList">
-                <div class="p-2 text-end list-header">
-                    <font-awesome-icon :icon='["fas", "xmark"]' class="me-2 close" @click="showAudioList = false" />
+                <div class="list-header audio-head">
+                    <div class="audio-title">Audio and Sync</div>
+                    <font-awesome-icon :icon='["fas", "xmark"]' class="close" @click="showAudioList = false" />
                 </div>
 
+                <div class="audio-group">What plays</div>
                 <div class="audio item" @click="audioSynth" :class='{ active: currentAudio === "synth" }'>
-                    <div class="name">Synth</div>
+                    <span class="mark"></span>
+                    <div class="name">Synth<span class="sub">Built-in guitar sound, always in time</span></div>
                 </div>
-
                 <div class="audio item" @click="audioBackingTrack" :class='{ active: currentAudio === "backingTrack" }' v-if="enableBackingTrack">
-                    <div class="name">Embedded Backing Track</div>
+                    <span class="mark"></span>
+                    <div class="name">Embedded backing track<span class="sub">From the tab file</span></div>
+                </div>
+                <div class="audio item" @click='currentAudio = "none"; closeAllList()' :class='{ active: currentAudio === "none" }'>
+                    <span class="mark"></span>
+                    <div class="name">No audio<span class="sub">Silent, the tab still follows the cursor</span></div>
                 </div>
 
+                <div class="audio-group">Recordings, locked to the tab</div>
                 <div class="audio item" @click="audioFile(audio.filename)" v-for="audio in audioList" :key="audio.filename" :class='{ active: currentAudio === "audio-" + audio.filename }'>
+                    <span class="mark"></span>
                     <div class="name">{{ audio.filename }}</div>
                     <SyncBadge :accuracy="audio.syncAccuracy" />
                 </div>
+                <div class="audio-empty" v-if="audioList.length === 0">No recordings yet</div>
 
-                <!-- No Audio -->
-                <div
-                    class="audio item"
-                    @click='currentAudio = "none";
-                    closeAllList()'
-                    :class='{ active: currentAudio === "none" }'
-                >
-                    <div class="name">No Audio (Mute)</div>
-                </div>
-
-                <div class="ms-4 me-4 mt-3 mb-3" v-if="isLoggedIn">
-                    <router-link :to="`/tab/${tab.id}/edit/audio`">Add Youtube or Audio File...</router-link>
+                <div class="audio-add" v-if="isLoggedIn">
+                    <router-link :to="`/tab/${tab.id}/edit/audio`">+ Add a YouTube video or audio file, and set its sync</router-link>
                 </div>
             </div>
 
@@ -3122,7 +3217,7 @@ export default defineComponent({
 <style scoped lang="scss">
 @import "../styles/vars.scss";
 
-$toolbar-height: 60px;
+$toolbar-height: 78px;
 $youtube-height: 200px;
 
 // Light Score
@@ -3159,10 +3254,45 @@ $youtube-height: 200px;
 }
 
 // The score scrolls here (alphaTab's scrollElement), below the options, inside its widget
-.tab-scroll {
+.tab-body {
     flex: 1;
     min-height: 0;
+    display: flex;
+}
+
+.tab-scroll {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
     overflow-y: auto;
+}
+
+.degree-toggle {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px 6px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    cursor: pointer;
+
+    i {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        filter: grayscale(1);
+        opacity: 0.4;
+    }
+
+    &.on {
+        background: rgba(80, 160, 255, 0.16);
+
+        i {
+            filter: none;
+            opacity: 1;
+        }
+    }
 }
 
 .yt-margin {
@@ -3412,5 +3542,280 @@ $padding: 20px;
 .key-signature {
     position: absolute;
     margin-left: 30px;
+}
+
+// The Audio and Sync menu: grouped, with a marker for what is playing
+.audio-list {
+    min-width: 440px;
+    overflow: auto;
+
+    .audio-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+
+        .audio-title {
+            font-size: 0.95rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+        }
+
+        .close {
+            cursor: pointer;
+            opacity: 0.6;
+
+            &:hover {
+                opacity: 1;
+            }
+        }
+    }
+
+    .audio-group {
+        padding: 10px 14px 4px;
+        font-size: 0.68rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        opacity: 0.55;
+    }
+
+    .item {
+        gap: 10px;
+        padding: 0 12px 0 14px;
+        border-bottom: 0;
+        border-left: 3px solid transparent;
+
+        .mark {
+            flex: none;
+            width: 10px;
+            height: 10px;
+            border: 2px solid rgba(128, 128, 128, 0.6);
+            border-radius: 50%;
+        }
+
+        .name {
+            padding: 8px 0;
+            border-right: 0;
+            font-weight: 600;
+
+            .sub {
+                display: block;
+                font-size: 0.72rem;
+                font-weight: 400;
+                opacity: 0.6;
+            }
+        }
+
+        &.active {
+            border-left-color: #4c8dff;
+            background: rgba(76, 141, 255, 0.14);
+
+            .mark {
+                border-color: #4c8dff;
+                background: #4c8dff;
+            }
+        }
+
+        &:hover:not(.active) {
+            background: rgba(128, 128, 128, 0.12);
+        }
+    }
+
+    .audio-empty {
+        padding: 6px 14px 8px 37px;
+        font-size: 0.8rem;
+        opacity: 0.55;
+    }
+
+    .audio-add {
+        margin-top: 6px;
+        padding: 10px 14px;
+        border-top: 1px solid rgba(128, 128, 128, 0.25);
+        font-size: 0.85rem;
+    }
+}
+
+// The playback dock: one floating, rounded bar. Controls are quiet chips; what is switched on glows; Play leads.
+.toolbar {
+    pointer-events: none;
+    border-bottom: 0;
+    backdrop-filter: none;
+
+    .scroll {
+        pointer-events: auto;
+        width: fit-content;
+        max-width: calc(100% - 24px);
+        margin: 0 auto 12px;
+        padding: 8px 10px;
+        column-gap: 6px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        border-radius: 22px;
+        background: rgba(22, 24, 30, 0.78);
+        backdrop-filter: blur(18px) saturate(1.4);
+        box-shadow: 0 10px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+        font-size: 0.86rem;
+    }
+
+    .dock-sep {
+        flex: none;
+        width: 1px;
+        height: 24px;
+        margin: 0 6px;
+        background: rgba(255, 255, 255, 0.12);
+    }
+
+    .scroll .button,
+    .scroll .btn {
+        height: 40px;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 0 14px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.05);
+        color: rgba(255, 255, 255, 0.82);
+        font-weight: 500;
+        box-shadow: none;
+        transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s, box-shadow 0.2s;
+
+        &:hover {
+            background: rgba(255, 255, 255, 0.11);
+            color: #fff;
+        }
+
+        &:active {
+            transform: scale(0.97);
+        }
+    }
+
+    // The two menus open upwards: a small caret says so
+    .scroll .selector .button::after {
+        content: "";
+        width: 6px;
+        height: 6px;
+        margin-left: 2px;
+        border-top: 2px solid currentColor;
+        border-right: 2px solid currentColor;
+        transform: rotate(-45deg) translate(-1px, 1px);
+        opacity: 0.55;
+    }
+
+    // Switches: a dot that lights, and a soft blue wash when on (the tick icon is replaced by the dot)
+    .scroll .btn.btn-secondary {
+        .fa-check {
+            display: none;
+        }
+
+        &:not(.transport .btn):not([title])::before {
+            content: "";
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.25);
+            transition: background-color 0.15s, box-shadow 0.2s;
+        }
+
+        &.active {
+            border-color: rgba(96, 165, 255, 0.55);
+            background: rgba(76, 141, 255, 0.2);
+            color: #cfe2ff;
+
+            &::before {
+                background: #6aa8ff;
+                box-shadow: 0 0 8px 1px rgba(106, 168, 255, 0.8);
+            }
+        }
+
+        &.disabled {
+            opacity: 0.35;
+            pointer-events: none;
+        }
+    }
+
+    // Transport: the icon buttons sit together as one segmented control
+    .scroll .transport {
+        display: inline-flex;
+        gap: 0;
+
+        .btn {
+            width: 42px;
+            padding: 0;
+            justify-content: center;
+            border-radius: 0;
+
+            &:first-child {
+                border-radius: 12px 0 0 12px;
+            }
+
+            &:last-child {
+                border-radius: 0 12px 12px 0;
+                border-left: 0;
+            }
+        }
+    }
+
+    .scroll > .btn[title="Forward a bar"] {
+        width: 42px;
+        padding: 0;
+        justify-content: center;
+    }
+
+    // Play: the one bright thing
+    .scroll .btn.btn-primary {
+        min-width: 104px;
+        justify-content: center;
+        border: 0;
+        border-radius: 999px;
+        background: linear-gradient(135deg, #4c8dff 0%, #7a5cff 100%);
+        color: #fff;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        box-shadow: 0 4px 16px rgba(92, 120, 255, 0.45);
+
+        &:hover {
+            background: linear-gradient(135deg, #6199ff 0%, #8b70ff 100%);
+        }
+
+        &.active {
+            box-shadow: 0 0 0 3px rgba(122, 92, 255, 0.28), 0 4px 18px rgba(92, 120, 255, 0.55);
+        }
+    }
+
+    // Speed: a field inside a pill
+    .scroll .select-percentage {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 40px;
+        padding: 0 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.05);
+        color: rgba(255, 255, 255, 0.6);
+        white-space: nowrap;
+
+        input.form-control {
+            width: 58px;
+            height: 28px;
+            padding: 0 6px;
+            border: 0;
+            border-radius: 8px;
+            background: rgba(255, 255, 255, 0.09);
+            color: #fff;
+            font-weight: 600;
+            text-align: center;
+        }
+    }
+
+    // Edit sits at the far end, quieter
+    .scroll .btn-edit {
+        margin-left: 6px;
+
+        .btn {
+            background: transparent;
+            border-color: rgba(255, 255, 255, 0.14);
+        }
+    }
 }
 </style>

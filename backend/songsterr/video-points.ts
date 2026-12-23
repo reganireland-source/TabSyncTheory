@@ -51,6 +51,9 @@ export interface SongsterrAudioSource {
     feature: string | null;
     label: string;
     pointCount: number;
+    /** The YouTube video's title and channel, when YouTube answered (they are what tells the recordings apart) */
+    title?: string;
+    author?: string;
     /** True when the point count lines up with this tab's bars. */
     matchesTab: boolean;
     status: string;
@@ -174,7 +177,9 @@ const pastedPointsFile = (songId: number, revisionId: number) => path.join(dataD
 export async function savePastedVideoPoints(songId: number, revisionId: number, raw: unknown): Promise<number> {
     const entries = (typeof raw === "string" ? JSON.parse(raw) : raw) as unknown;
     if (entries === null) {
-        throw new Error("Songsterr has no video timing for this song (it answered null), so there is no exact sync to use. Use Advanced sync on the audio instead.");
+        // Not stored: Songsterr answers null to a request that is not its own player's (a page opened directly, say), so null
+        // says nothing about whether the song has timing
+        throw new Error("That is null: Songsterr only gives the timing to its own player. Copy the answer of the video-points request from the browser's DevTools (Network tab) while the song is open on Songsterr.");
     }
     const valid = (Array.isArray(entries) ? entries : []).filter((e): e is SongsterrVideoPointEntry =>
         typeof e?.videoId === "string" && Array.isArray(e?.points) && e.points.every((p: unknown) => typeof p === "number")
@@ -230,6 +235,29 @@ function featureLabel(feature: string | null): string {
     }
 }
 
+const titleCache = new Map<string, { title: string; author: string } | null>();
+
+/** A video's title and channel from YouTube's public oEmbed answer; null when it has none (removed, private). */
+async function youtubeTitle(videoId: string): Promise<{ title: string; author: string } | null> {
+    if (titleCache.has(videoId)) {
+        return titleCache.get(videoId) ?? null;
+    }
+    let found: { title: string; author: string } | null = null;
+    try {
+        const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`, { signal: AbortSignal.timeout(6000) });
+        if (res.ok) {
+            const body = await res.json() as { title?: string; author_name?: string };
+            if (body.title) {
+                found = { title: body.title, author: body.author_name ?? "" };
+            }
+        }
+    } catch {
+        // no title: the picker falls back to the video id
+    }
+    titleCache.set(videoId, found);
+    return found;
+}
+
 /**
  * List the audio sources Songsterr has timing for, best matches first.
  *
@@ -272,6 +300,14 @@ export async function listSongsterrSources(
         }
         return a.pointCount - b.pointCount;
     });
+
+    await Promise.all(sources.map(async (source) => {
+        const found = await youtubeTitle(source.videoId);
+        if (found) {
+            source.title = found.title;
+            source.author = found.author;
+        }
+    }));
 
     return sources;
 }

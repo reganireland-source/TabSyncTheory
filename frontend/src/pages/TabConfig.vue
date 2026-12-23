@@ -8,12 +8,13 @@ import SyncOptions from "../components/SyncOptions.vue";
 import SyncBadge from "../components/SyncBadge.vue";
 import SyncCheck from "../components/SyncCheck.vue";
 import SyncPicker from "../components/SyncPicker.vue";
+import SongsterrStart from "../components/SongsterrStart.vue";
 import { FontAwesomeIcon } from "../icon.ts";
 
 const alphaTab = await import("@coderline/alphatab");
 
 export default defineComponent({
-    components: { SyncOptions, SyncBadge, SyncCheck, SyncPicker, Vue3Dropzone, FontAwesomeIcon },
+    components: { SyncOptions, SyncBadge, SyncCheck, SyncPicker, SongsterrStart, Vue3Dropzone, FontAwesomeIcon },
     data() {
         return {
             tabID: -1,
@@ -917,88 +918,55 @@ export default defineComponent({
                     </div>
                 </details>
 
+                <SongsterrStart v-if="!audioList.length && tab?.songsterr" :tabId="tabID" @applied="load()" />
+
                 <div class="mb-5">
-                    <div v-for="audio in audioList" class="audio-item mb-3 pb-3" :key="audio.id">
-                        <div>
-                            <div class="mb-2">
-                                <audio :src="getAudioURL(tabID, audio.filename)" controls></audio>
+                    <div v-for="audio in audioList" class="audio-item" :key="audio.id">
+                        <!-- Who it is: the player and the file, with removing kept quiet -->
+                        <header class="rec-head">
+                            <audio :src="getAudioURL(tabID, audio.filename)" controls></audio>
+                            <div class="rec-name">
+                                <a :href="getAudioURL(tabID, audio.filename)" target="_blank">{{ audio.filename }}</a>
+                                <SyncBadge :accuracy="audio.syncAccuracy" />
                             </div>
+                            <button class="btn btn-sm btn-outline-danger" title="Remove this recording from the tab" @click="removeAudio(audio)">Remove</button>
+                        </header>
 
-                            <a :href="getAudioURL(tabID, audio.filename)" target="_blank">{{ audio.filename }}</a>
-                            <SyncBadge class="ms-2" :accuracy="audio.syncAccuracy" />
-                        </div>
-                        <div class="info">
-                            <SyncPicker
-                                :tabId="tabID"
-                                :audio="audio"
-                                :key="audio.filename + JSON.stringify(audio.syncAccuracy || '') + audio.simpleSync + (audio.advancedSync || '').length"
-                                :status="syncStatus[audio.filename] ?? null"
-                                @save="saveSync(audio, $event)"
-                                @reload="reloadSong()"
-                                @applied="load()"
-                            />
-                            <div v-if="!isSeparatedStem(audio.filename)">
-                                <div class="btn-group mb-3">
-                                    <button
-                                        class="btn btn-outline-secondary"
-                                        @click.prevent="separateAudio(audio)"
-                                        :disabled="separateBusy"
-                                    >
-                                        Separate Bass/Drums/Guitar
-                                    </button>
-                                    <button
-                                        class="btn btn-outline-secondary"
-                                        @click.prevent="muteAudio(audio, 'bass')"
-                                        :disabled="separateBusy"
-                                    >
-                                        Mute Bass
-                                    </button>
-                                    <button
-                                        class="btn btn-outline-secondary"
-                                        @click.prevent="muteAudio(audio, 'guitar')"
-                                        :disabled="separateBusy"
-                                    >
-                                        Mute Guitar
-                                    </button>
-                                </div>
+                        <!-- How it lines up with the tab -->
+                        <SyncPicker
+                            :tabId="tabID"
+                            :audio="audio"
+                            :key="audio.filename + JSON.stringify(audio.syncAccuracy || '') + audio.simpleSync + (audio.advancedSync || '').length"
+                            :status="syncStatus[audio.filename] ?? null"
+                            @save="saveSync(audio, $event)"
+                            @reload="reloadSong()"
+                            @applied="load()"
+                        />
 
-                                <div
-                                    v-if="separateBusy && separateJob && separateJob.filename === audio.filename"
-                                    class="mb-3 separate-progress"
-                                >
-                                    <div class="mb-1">
-                                        {{ separatePhaseLabel() }}<template v-if="typeof separateJob.overall === 'number'"> ({{ separatePercent() }}%)</template>
-                                    </div>
-                                    <div class="progress">
-                                        <div
-                                            class="progress-bar progress-bar-striped progress-bar-animated"
-                                            :style="{ width: separatePercent() + '%' }"
-                                        ></div>
-                                    </div>
-                                    <div class="text-muted small mt-1" v-if="separateJob.etaMs > 0">
-                                        Estimated time remaining: {{ formatEta(separateJob.etaMs) }}
-                                    </div>
+                        <!-- What else can be done with it -->
+                        <footer class="rec-tools">
+                            <div v-if="!isSeparatedStem(audio.filename)" class="group">
+                                <span class="label">Stems</span>
+                                <div class="btn-group btn-group-sm">
+                                    <button class="btn btn-outline-secondary" @click.prevent="separateAudio(audio)" :disabled="separateBusy">Separate bass / drums / guitar</button>
+                                    <button class="btn btn-outline-secondary" @click.prevent="muteAudio(audio, 'bass')" :disabled="separateBusy">Mute bass</button>
+                                    <button class="btn btn-outline-secondary" @click.prevent="muteAudio(audio, 'guitar')" :disabled="separateBusy">Mute guitar</button>
                                 </div>
                             </div>
-                            <a
-                                class="btn btn-outline-secondary ms-2"
-                                :href="exportGpUrl(audio)"
-                                title="Download a Guitar Pro file with this audio embedded and synced"
-                            >
-                                Export .gp
-                            </a>
-                            <button
-                                class="btn btn-outline-info ms-2"
-                                @click.prevent="testInPlayer(audio)"
-                                title="Open the player with this audio selected and synced"
-                            >
-                                Test in Player
-                            </button>
-                        </div>
-                        <div class="buttons">
-                            <div class="btn-group">
-                                <button class="btn btn-danger" @click="removeAudio(audio)">Remove</button>
+                            <div class="group ms-auto">
+                                <a class="btn btn-sm btn-outline-secondary" :href="exportGpUrl(audio)" title="Download a Guitar Pro file with this audio embedded and synced">Export .gp</a>
+                                <button class="btn btn-sm btn-info" @click.prevent="testInPlayer(audio)" title="Open the player with this audio selected and synced">Test in Player</button>
                             </div>
+                        </footer>
+
+                        <div v-if="separateBusy && separateJob && separateJob.filename === audio.filename" class="separate-progress">
+                            <div class="mb-1">
+                                {{ separatePhaseLabel() }}<template v-if="typeof separateJob.overall === 'number'"> ({{ separatePercent() }}%)</template>
+                            </div>
+                            <div class="progress">
+                                <div class="progress-bar progress-bar-striped progress-bar-animated" :style="{ width: separatePercent() + '%' }"></div>
+                            </div>
+                            <div class="text-muted small mt-1" v-if="separateJob.etaMs > 0">Estimated time remaining: {{ formatEta(separateJob.etaMs) }}</div>
                         </div>
                     </div>
                 </div>
@@ -1078,8 +1046,7 @@ export default defineComponent({
     }
 }
 
-.youtube-item,
-.audio-item {
+.youtube-item {
     display: flex;
     gap: 15px;
     align-items: flex-start;
@@ -1089,6 +1056,67 @@ export default defineComponent({
     }
     .buttons {
         align-self: center;
+    }
+}
+
+// A recording is one card: who it is, how it lines up, what else can be done with it
+.audio-item {
+    margin-bottom: 24px;
+    padding: 16px 20px;
+    border: 1px solid rgba(128, 128, 128, 0.28);
+    border-radius: 12px;
+
+    .rec-head {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 16px;
+
+        audio {
+            flex: 0 1 420px;
+            min-width: 220px;
+        }
+
+        .rec-name {
+            display: flex;
+            flex: 1;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+
+            a {
+                overflow: hidden;
+                text-overflow: ellipsis;
+                white-space: nowrap;
+            }
+        }
+    }
+
+    .rec-tools {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 12px 24px;
+        margin-top: 16px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(128, 128, 128, 0.28);
+
+        .group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .label {
+            font-size: 0.7rem;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+            opacity: 0.6;
+        }
+    }
+
+    .separate-progress {
+        margin-top: 12px;
     }
 }
 </style>

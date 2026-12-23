@@ -46,6 +46,8 @@ export interface SongsterrSourcesForTab {
     available: boolean;
     songId?: number;
     revisionId?: number;
+    /** The song's page on Songsterr */
+    songUrl?: string;
     artist?: string;
     title?: string;
     notatedBars?: number;
@@ -53,6 +55,15 @@ export interface SongsterrSourcesForTab {
     hasRepeats?: boolean;
     sources?: SongsterrAudioSource[];
     error?: string;
+}
+
+/** The song's page on Songsterr: the saved link, else the usual form, whose ending ("-tab-s<song id>") is what Songsterr reads. */
+function songPageUrl(ref: SongsterrRef, artist: string, title: string): string {
+    if (ref.url) {
+        return ref.url;
+    }
+    const slug = `${artist} ${title}`.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return `https://www.songsterr.com/a/wsa/${slug ? slug + "-" : ""}tab-s${ref.songId}`;
 }
 
 export async function listSourcesForTab(tabId: string): Promise<SongsterrSourcesForTab> {
@@ -74,6 +85,7 @@ export async function listSourcesForTab(tabId: string): Promise<SongsterrSources
             available: true,
             songId: ref.songId,
             revisionId: ref.revisionId,
+            songUrl: songPageUrl(ref, meta?.artist ?? tab.artist, meta?.title ?? tab.title),
             artist: meta?.artist ?? tab.artist,
             title: meta?.title ?? tab.title,
             notatedBars: timeline.bars.length,
@@ -82,7 +94,8 @@ export async function listSourcesForTab(tabId: string): Promise<SongsterrSources
             sources,
         };
     } catch (e) {
-        return { available: true, songId: ref.songId, revisionId: ref.revisionId, error: (e as Error).message };
+        // The page link goes with the error too: it is what the person needs to get the timing from their own browser
+        return { available: true, songId: ref.songId, revisionId: ref.revisionId, songUrl: songPageUrl(ref, tab.artist, tab.title), error: (e as Error).message };
     }
 }
 
@@ -135,6 +148,30 @@ async function replaceTabAudio(tab: TabInfo, keepFilename: string): Promise<stri
     });
 
     return finalFilename;
+}
+
+/**
+ * Lock a recording the tab already has to Songsterr's timing for one video, with no download: for when the audio is the
+ * same video (or the same recording) Songsterr's points were made for.
+ */
+export async function applyExactSyncToAudio(tabId: string, filename: string, videoId: string): Promise<ExactSyncApplyResult> {
+    const tab = await getTab(tabId);
+    const ref = await resolveSongsterrRef(tab);
+    if (!ref) {
+        throw new Error("This tab was not imported from Songsterr, so exact sync is unavailable.");
+    }
+    const timeline = extractTimeline(await Deno.readFile(getTabFilePath(tab)));
+    const sync = await exactSyncForVideo(ref.songId, ref.revisionId, videoId, timeline.performedBars, timeline.bars.length);
+    if (!sync) {
+        throw new Error("Songsterr's timing for this video does not match this tab's bars (the tab or video was revised).");
+    }
+    await updateAudio(tab, filename, {
+        syncMethod: "advanced",
+        simpleSync: sync.simpleSync,
+        advancedSync: sync.advancedSync,
+        syncAccuracy: { level: "good", z: 0, method: "songsterr", source: `songsterr:${videoId}` },
+    });
+    return { filename, syncMethod: sync.syncMethod, simpleSync: sync.simpleSync, advancedSync: sync.advancedSync, mappedPoints: sync.mappedPoints, mapping: sync.mapping, firstPointMs: sync.firstPointMs, lastPointMs: sync.lastPointMs };
 }
 
 /**

@@ -128,6 +128,8 @@ export interface ChordGuess {
 
 /** Staying on the previous chord is worth this much when judging a new stretch. */
 const CONTINUITY = 0.05;
+/** Continuity and key bonuses only apply to chords whose fit is within this of the best fit */
+const TIE_BREAK = 0.06;
 
 /**
  * The single best chord for a stretch of music (a bar, half a bar), or null when it is silent.
@@ -154,13 +156,17 @@ export function bestChord(slice: Slice, previous: ChordSymbol | null = null, key
     if (total <= SILENT) {
         return null;
     }
+    const fits = STATES.map(({ t, root }) => fitScore(slice, total, root, chordTemplates[t]));
+    const topFit = Math.max(...fits);
     let best = { state: 0, ranked: -Infinity, fit: -Infinity };
     let runnerUp = -Infinity;
     for (let s = 0; s < STATES.length; s++) {
         const { t, root } = STATES[s];
-        const fit = fitScore(slice, total, root, chordTemplates[t]);
+        const fit = fits[s];
         const same = previous !== null && previous.root === root && previous.suffix === chordTemplates[t].suffix;
-        const ranked = fit + (same ? CONTINUITY : 0) + keyBonus(root, chordTemplates[t], key);
+        // Staying put and fitting the key only break ties: they cannot lift a chord past one that explains the notes clearly better
+        const bonus = fit >= topFit - TIE_BREAK ? (same ? CONTINUITY : 0) + keyBonus(root, chordTemplates[t], key) : 0;
+        const ranked = fit + bonus;
         if (ranked > best.ranked) {
             runnerUp = Math.max(runnerUp, best.ranked);
             best = { state: s, ranked, fit };
