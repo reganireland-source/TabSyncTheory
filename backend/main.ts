@@ -2,7 +2,7 @@ import { serve, ServerType } from "@hono/node-server";
 import { Context, Hono } from "@hono/hono";
 import * as fs from "@std/fs";
 import { auth, checkLogin, getCurrentSession, isFinishSetup, isLoggedIn } from "./auth.ts";
-import { SignUpSchema, SyncRequestSchema, UpdateTabFavSchema, UpdateTabInfoSchema, YoutubeAddDataSchema } from "./zod.ts";
+import { DrillCategorySchema, DrillVerdictSchema, SignUpSchema, SyncRequestSchema, UpdateTabFavSchema, UpdateTabInfoSchema, YoutubeAddDataSchema } from "./zod.ts";
 import { db, hasUser, isInitDB, kv, migrate } from "./db.ts";
 import { cors } from "@hono/hono/cors";
 import { serveStatic } from "@hono/hono/deno";
@@ -33,6 +33,8 @@ import {
     updateYoutube,
 } from "./tab.ts";
 import { ZodError } from "zod";
+import * as z from "zod";
+import { listDrills, pickDrill, recordResult, seedDrills } from "./drills/drills.ts";
 import sanitize from "sanitize-filename";
 import "@std/dotenv/load";
 import { socketIO } from "./socket.ts";
@@ -63,6 +65,16 @@ export async function main() {
     }
 
     await migrate();
+
+    // Drill Dog: make sure the catalogue drills exist (only adds the missing ones)
+    try {
+        const added = await seedDrills();
+        if (added.length > 0) {
+            console.log(`Drill Dog: added ${added.length} drills`);
+        }
+    } catch (e) {
+        console.warn("Drill Dog seeding failed:", e);
+    }
 
     // Apply the Songsterr session cookie saved in Settings (if any), so
     // Songsterr imports and reference-sync work without re-pasting it.
@@ -358,6 +370,53 @@ export async function main() {
                 ok: true,
                 id,
             });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Drill Dog: the drills with their progress
+    app.get("/api/drills", async (c) => {
+        try {
+            await checkLogin(c);
+            return c.json({ ok: true, drills: await listDrills() });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Drill Dog: pick a drill, favouring stale and struggling ones
+    app.post("/api/drills/pick", async (c) => {
+        try {
+            await checkLogin(c);
+            const body = z.object({ category: DrillCategorySchema.optional(), excludeId: z.string().optional() }).parse(await c.req.json().catch(() => ({})));
+            const drill = await pickDrill(body.category, body.excludeId);
+            if (!drill) {
+                throw new Error("No drills yet");
+            }
+            return c.json({ ok: true, id: drill.id });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Drill Dog: add any catalogue drills that are missing
+    app.post("/api/drills/seed", async (c) => {
+        try {
+            await checkLogin(c);
+            return c.json({ ok: true, added: await seedDrills() });
+        } catch (e) {
+            return generalError(c, e);
+        }
+    });
+
+    // Drill Dog: how a round went. Returns the BPM to start from next time.
+    app.post("/api/tab/:id/drill/result", async (c) => {
+        try {
+            await checkLogin(c);
+            const body = z.object({ bpm: z.number(), verdict: DrillVerdictSchema }).parse(await c.req.json());
+            const bpm = await recordResult(c.req.param("id"), body.bpm, body.verdict);
+            return c.json({ ok: true, bpm });
         } catch (e) {
             return generalError(c, e);
         }

@@ -4,6 +4,7 @@ import { notify } from "../notify.js";
 import { baseURL, checkFetch, getSetting } from "../app.js";
 import { isLoggedIn } from "../auth-client.js";
 import TabItem from "../components/TabItem.vue";
+import DrillDog from "../components/DrillDog.vue";
 
 /**
  * Which dimension the library is grouped by first. `tuning` means
@@ -16,11 +17,14 @@ const GROUP_ORDER_KEY = "homeGroupOrder";
 export default defineComponent({
     components: {
         TabItem,
+        DrillDog,
     },
 
     data() {
         return {
             tabList: [],
+            // Drill Dog drills: kept out of the library
+            drillList: [],
             ready: false,
             isLoggedIn: false,
             searchQuery: "",
@@ -43,7 +47,9 @@ export default defineComponent({
             const data = await res.json();
             // The API can return { ok: false } without a tabs array (e.g. an
             // expired session), so guard against assigning undefined.
-            this.tabList = Array.isArray(data.tabs) ? data.tabs : [];
+            const all = Array.isArray(data.tabs) ? data.tabs : [];
+            this.tabList = all.filter((tab) => !tab.drill);
+            this.drillList = all.filter((tab) => tab.drill);
             this.ready = true;
 
             await this.$nextTick();
@@ -396,6 +402,8 @@ export default defineComponent({
                     </div>
                 </div>
             </header>
+
+            <DrillDog :drills="drillList" />
 
             <!-- Toolbar: search + grouping controls -->
             <div class="home-toolbar">

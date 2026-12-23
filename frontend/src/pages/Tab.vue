@@ -104,6 +104,10 @@ export default defineComponent({
             progressMax: 100,
             progressBaseSpeed: 100,
             loopCount: 0,
+            // Drill Dog: loops finished this round, the round's BPM, and the comfort check
+            drillLoops: 0,
+            drillCheck: null,
+            drillSaving: false,
             ready: false,
             selectedTrack: 0,
             soloTrackID: -1,
@@ -298,6 +302,11 @@ export default defineComponent({
         // The colours drawn on the strip's toggle
         degreeSwatches() {
             return DEGREE_COLORS.slice(0, 4);
+        },
+
+        // Drill Dog: the drill this tab is, or null for a song
+        drill() {
+            return this.tab?.drill ?? null;
         },
 
         // Which colouring the strip beside the tab explains: the tab staff's, else the note-name staff's when it is shown
@@ -855,8 +864,94 @@ export default defineComponent({
             this.playing = !this.playing;
         },
 
+        // Drill Dog: a drill plays on the synth, looping, with the metronome and a count-in, at the BPM reached so far
+        setupDrill() {
+            this.drillLoops = 0;
+            this.drillCheck = null;
+            if (!this.drill) {
+                return;
+            }
+            this.isLooping = true;
+            this.enableCountIn = true;
+            this.enableMetronome = true;
+            this.autoProgress = false;
+            this.speed = this.drill.bpm;
+        },
+
+        // The BPM to play at: the drill file is written at 100 BPM, so Speed % is the BPM
+        nudgeBpm(delta) {
+            this.speed = Math.min(300, Math.max(20, (Number(this.speed) || this.drill.bpm) + delta));
+            this.drillLoops = 0;
+        },
+
+        // The last loop is done: stop, back to the start, and ask how it felt
+        finishDrillRound() {
+            this.playing = false;
+            if (this.api) {
+                this.api.pause();
+                this.api.tickPosition = 0;
+            }
+            this.drillCheck = { bpm: Number(this.speed) || this.drill.bpm, saved: null };
+        },
+
+        async answerDrill(verdict) {
+            if (!this.drillCheck || this.drillSaving) {
+                return;
+            }
+            this.drillSaving = true;
+            try {
+                const res = await fetch(baseURL + `/api/tab/${this.tabID}/drill/result`, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ bpm: this.drillCheck.bpm, verdict }),
+                });
+                const data = await res.json();
+                if (!data.ok) {
+                    throw new Error(data.msg || "Could not save that");
+                }
+                this.tab.drill = { ...this.tab.drill, bpm: data.bpm, plays: this.tab.drill.plays + 1, lastVerdict: verdict };
+                this.drillCheck = { ...this.drillCheck, saved: data.bpm, verdict };
+            } catch (e) {
+                notify({ text: e.message, type: "error" });
+            } finally {
+                this.drillSaving = false;
+            }
+        },
+
+        // After the check: go again at the saved BPM, or on to another drill
+        drillAgain() {
+            this.drillCheck = null;
+            this.drillLoops = 0;
+            this.speed = this.tab.drill.bpm;
+        },
+
+        async nextDrill() {
+            try {
+                const res = await fetch(baseURL + "/api/drills/pick", {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ excludeId: String(this.tabID) }),
+                });
+                const data = await res.json();
+                if (!data.ok) {
+                    throw new Error(data.msg || "No drill to pick");
+                }
+                try {
+                    localStorage.setItem("drillDogLast", String(data.id));
+                } catch (e) {
+                    // not remembered
+                }
+                this.$router.push(`/tab/${data.id}`);
+            } catch (e) {
+                notify({ text: e.message, type: "error" });
+            }
+        },
+
         // Transport: back to the start (of the highlighted range, if there is one), and bar by bar
         restartSong() {
+            this.drillLoops = 0;
             if (!this.api || !this.ready) {
                 return;
             }
@@ -1448,6 +1543,7 @@ export default defineComponent({
                     this.progressMax = this.getConfig("progressMax", 100);
                     this.progressBaseSpeed = Number(this.speed) || 100;
                     this.loopCount = 0;
+                    this.setupDrill();
 
                     // Scroll Mode
                     // Force Smooth from horizontal tab
@@ -1489,6 +1585,14 @@ export default defineComponent({
                 });
 
                 this.api.playerFinished.on(() => {
+                    // Drill Dog: the round ends after its set number of loops
+                    if (this.drill && this.isLooping) {
+                        this.drillLoops += 1;
+                        if (this.drillLoops >= this.drill.loops) {
+                            this.finishDrillRound();
+                            return;
+                        }
+                    }
                     if (!this.isLooping) {
                         this.playing = false;
                         return;
@@ -2901,6 +3005,14 @@ export default defineComponent({
     <div class="main" :class='{ "light": this.setting.scoreColor === "light" }'>
         <h1>{{ tab.title }}</h1>
         <h2>{{ tab.artist }}</h2>
+        <div v-if="drill" class="drill-bar">
+            <span class="cat">{{ drill.category }}</span>
+            <span class="round">
+                <b>{{ speed }}</b> BPM
+                <span class="loops">Loop {{ Math.min(drillLoops + 1, drill.loops) }} of {{ drill.loops }}</span>
+            </span>
+            <span class="how">{{ drill.how }}</span>
+        </div>
         <div class="key-signature badge bg-secondary" v-if="keySignature && setting.showKeySignature">
             {{ keySignature }}
         </div>
@@ -3032,6 +3144,38 @@ export default defineComponent({
         <!-- Just add a margin, don't let youtube player overlay the tab -->
         <div :class='{ "yt-margin": currentAudio.startsWith(`youtube-`) }'></div>
 
+        <!-- Drill Dog: how did that feel? -->
+        <div v-if="drill && drillCheck" class="drill-check-backdrop">
+            <div class="drill-check" role="dialog" aria-modal="true" aria-label="How did that feel">
+                <template v-if="drillCheck.saved === null">
+                    <h3>How did <b>{{ drillCheck.bpm }} BPM</b> feel?</h3>
+                    <p class="sub">{{ drill.loops }} loops of {{ tab.title }}</p>
+                    <div class="choices">
+                        <button class="choice drop" :disabled="drillSaving" @click="answerDrill('drop')">
+                            <span class="what">Too fast</span>
+                            <span class="to">Drop back to {{ Math.max(20, drillCheck.bpm - 3) }}</span>
+                        </button>
+                        <button class="choice stay" :disabled="drillSaving" @click="answerDrill('stay')">
+                            <span class="what">Nearly there</span>
+                            <span class="to">Stay at {{ drillCheck.bpm }}</span>
+                        </button>
+                        <button class="choice progress" :disabled="drillSaving" @click="answerDrill('progress')">
+                            <span class="what">Comfortable</span>
+                            <span class="to">Progress to {{ drillCheck.bpm + 3 }}</span>
+                        </button>
+                    </div>
+                </template>
+                <template v-else>
+                    <h3>Saved. Next time: <b>{{ drillCheck.saved }} BPM</b></h3>
+                    <div class="after">
+                        <button class="btn btn-secondary" @click="drillAgain()">Go again at {{ drillCheck.saved }}</button>
+                        <button class="btn btn-primary" @click="nextDrill()">Next drill 🐾</button>
+                        <router-link class="btn btn-outline-secondary" to="/">All drills</router-link>
+                    </div>
+                </template>
+            </div>
+        </div>
+
         <div class="toolbar" :class='{ "auto-hide": setting.toolbarAutoHide }'>
             <div class="scroll">
                 <div class="track-selector selector" ref="trackSelector">
@@ -3041,12 +3185,12 @@ export default defineComponent({
                     </div>
                 </div>
 
-                <div class="audio-selector selector" ref="audioSelector">
+                <div class="audio-selector selector" ref="audioSelector" v-if="!drill">
                     <div class="button" @click='showList("audio")'>
                         Audio and Sync
                     </div>
                 </div>
-                <SyncBadge :accuracy="currentSyncAccuracy" />
+                <SyncBadge :accuracy="currentSyncAccuracy" v-if="!drill" />
                 <span class="dock-sep"></span>
 
                 <button class="btn btn-warning" @click="playFromHighlightedRange()" v-if="playbackRange">
@@ -3091,11 +3235,17 @@ export default defineComponent({
                 </button>
 
                 <span class="dock-sep"></span>
-                <div class="select-percentage">
+                <div class="select-percentage drill-bpm" v-if="drill">
+                    <button class="step" title="3 BPM slower" @click="nudgeBpm(-3)">−3</button>
+                    <input type="number" class="form-control" min="20" max="300" step="3" v-model="speed" @change="drillLoops = 0" />
+                    <span class="unit">BPM</span>
+                    <button class="step" title="3 BPM faster" @click="nudgeBpm(3)">+3</button>
+                </div>
+                <div class="select-percentage" v-else>
                     Speed: <input type="number" class="form-control" min="0" max="1000" step="1" v-model="speed" /> (%)
                 </div>
 
-                <button class="btn btn-secondary" @click="togglePracticePanel()" :class="{ active: showPracticePanel }">
+                <button class="btn btn-secondary" v-if="!drill" @click="togglePracticePanel()" :class="{ active: showPracticePanel }">
                     <font-awesome-icon :icon='["fas", "check"]' v-if="showPracticePanel" />
                     Practice
                 </button>
@@ -3816,6 +3966,167 @@ $padding: 20px;
             background: transparent;
             border-color: rgba(255, 255, 255, 0.14);
         }
+    }
+}
+
+// Drill Dog
+.drill-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px 14px;
+    max-width: 1100px;
+    margin: 6px auto 10px;
+    padding: 8px 16px;
+    border: 1px solid rgba(255, 159, 67, 0.35);
+    border-radius: 12px;
+    background: rgba(255, 159, 67, 0.08);
+    font-size: 0.88rem;
+
+    .cat {
+        padding: 1px 12px;
+        border-radius: 999px;
+        background: rgba(255, 159, 67, 0.25);
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+    }
+
+    .round b {
+        font-size: 1.25rem;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .loops {
+        margin-left: 10px;
+        opacity: 0.65;
+    }
+
+    .how {
+        flex-basis: 100%;
+        text-align: center;
+        opacity: 0.8;
+    }
+}
+
+.toolbar .scroll .drill-bpm {
+    gap: 4px;
+    padding: 0 6px;
+
+    .step {
+        height: 28px;
+        padding: 0 9px;
+        border: 0;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.09);
+        color: #fff;
+        font-weight: 700;
+        cursor: pointer;
+
+        &:hover {
+            background: rgba(255, 159, 67, 0.35);
+        }
+    }
+
+    .unit {
+        font-size: 0.72rem;
+        opacity: 0.6;
+    }
+}
+
+.drill-check-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(4px);
+}
+
+.drill-check {
+    width: min(560px, 100%);
+    padding: 22px 24px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 18px;
+    background: #1d2026;
+    color: #e8eaee;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+    text-align: center;
+
+    h3 {
+        margin: 0;
+        font-size: 1.25rem;
+        font-weight: 600;
+    }
+
+    h3 b {
+        color: #ff9f43;
+    }
+
+    .sub {
+        margin: 4px 0 16px;
+        font-size: 0.8rem;
+        opacity: 0.55;
+    }
+
+    .choices {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+    }
+
+    .choice {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 14px 8px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 14px;
+        background: rgba(255, 255, 255, 0.04);
+        color: inherit;
+        cursor: pointer;
+        transition: transform 0.1s, background-color 0.15s, border-color 0.15s;
+
+        .what {
+            font-weight: 700;
+        }
+
+        .to {
+            font-size: 0.78rem;
+            opacity: 0.7;
+        }
+
+        &:hover:not(:disabled) {
+            transform: translateY(-2px);
+        }
+
+        &.drop:hover {
+            border-color: #ff6b6b;
+            background: rgba(255, 107, 107, 0.14);
+        }
+
+        &.stay:hover {
+            border-color: #e8a33d;
+            background: rgba(232, 163, 61, 0.14);
+        }
+
+        &.progress:hover {
+            border-color: #3fb97a;
+            background: rgba(63, 185, 122, 0.14);
+        }
+    }
+
+    .after {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 16px;
     }
 }
 </style>

@@ -19,6 +19,32 @@ export const SongsterrRefSchema = z.object({
 });
 export type SongsterrRef = z.infer<typeof SongsterrRefSchema>;
 
+export const DrillCategorySchema = z.enum(["picking", "fretting", "scales", "chords", "theory"]);
+export type DrillCategory = z.infer<typeof DrillCategorySchema>;
+export const DrillVerdictSchema = z.enum(["drop", "stay", "progress"]);
+export type DrillVerdict = z.infer<typeof DrillVerdictSchema>;
+
+/**
+ * Drill Dog: a tab that is a technique drill. `bpm` is where the player has got to; drills are written at 100 BPM, so
+ * the player's Speed % is the BPM. See docs/DRILL_DOG.md.
+ */
+export const DrillSchema = z.object({
+    // Stable id from the catalogue: seeding never duplicates a drill or resets its progress
+    slug: z.string(),
+    category: DrillCategorySchema,
+    summary: z.string().default(""),
+    how: z.string().default(""),
+    startBpm: z.number().default(60),
+    bpm: z.number().default(60),
+    // Loops of the drill before the comfort check
+    loops: z.number().default(4),
+    plays: z.number().default(0),
+    lastPlayedAt: z.iso.datetime().optional(),
+    lastVerdict: DrillVerdictSchema.optional(),
+    history: z.array(z.object({ at: z.iso.datetime(), bpm: z.number(), verdict: DrillVerdictSchema })).default([]),
+});
+export type Drill = z.infer<typeof DrillSchema>;
+
 export const TabInfoSchema = z.object({
     id: z.string().default("-1"),
     title: title.default("Unknown"),
@@ -40,6 +66,8 @@ export const TabInfoSchema = z.object({
     // True while an import-time exact sync (Songsterr audio download) is in
     // flight, so the UI can wait for it instead of guessing.
     songsterrSyncPending: z.boolean().optional(),
+    // Set on a Drill Dog drill
+    drill: DrillSchema.optional(),
 });
 export type TabInfo = z.infer<typeof TabInfoSchema>;
 
