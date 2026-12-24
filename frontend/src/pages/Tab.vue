@@ -3821,6 +3821,12 @@ $padding: 20px;
     border-bottom: 0;
     backdrop-filter: none;
 
+    // The bar's empty margins let clicks through to the page; the dock and the menus that open from it take them
+    .list,
+    .player-container {
+        pointer-events: auto;
+    }
+
     .scroll {
         pointer-events: auto;
         width: fit-content;

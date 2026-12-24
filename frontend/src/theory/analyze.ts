@@ -19,6 +19,7 @@ export interface ScoreLike {
         name: string;
         staves: {
             isPercussion: boolean;
+            tuning?: number[];
             bars: {
                 keySignature?: number;
                 keySignatureType?: number;
@@ -159,6 +160,8 @@ const SLICES_PER_BEAT = 2;
  */
 const LOW_NOTE = 48;
 const LOW_NOTE_WEIGHT = 0.2;
+/** Standard tuning's top string (E4): a staff tuned below it is sharpened back before a note counts as low */
+const STANDARD_TOP_STRING = 64;
 
 /** In a lead part that sits over a backing part, the lead's notes count this much for the harmony. */
 const MELODY_CHORD_WEIGHT = 0.5;
@@ -411,6 +414,8 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
             const isBacking = roles[trackIndex] === "backing";
             const isBass = bassParts[trackIndex];
             for (const staff of track.staves) {
+                // A song tuned down a semitone has its played C3 sounding at 47; the line for "low" is where the player's hand is
+                const detune = staff.tuning?.length ? Math.min(3, Math.max(0, STANDARD_TOP_STRING - staff.tuning[0])) : 0;
                 const staffBar = staff.bars[bar.index];
                 if (!staffBar) {
                     continue;
@@ -443,7 +448,7 @@ export function analyzeScore(score: ScoreLike, options: AnalyzeOptions = {}): An
                                 // A run is not a chord: a lead part's single notes count for less than stacked ones
                                 // (A rhythm guitar picking single notes is arpeggiating its chord, not running a lick: only lead parts are discounted)
                                 const stacking = backsChords[trackIndex] || beat.notes.length >= 3 ? 1 : beat.notes.length === 2 ? DYAD_WEIGHT : beat.playbackDuration >= bar.ticksPerBeat ? LONG_LICK_WEIGHT : LICK_WEIGHT;
-                                const forChords = weight * stacking * (note.realValue < LOW_NOTE && !isBass ? LOW_NOTE_WEIGHT : 1) * (leadsOverBacking && roles[trackIndex] === "melody" ? MELODY_CHORD_WEIGHT : 1);
+                                const forChords = weight * stacking * (note.realValue + detune < LOW_NOTE && !isBass ? LOW_NOTE_WEIGHT : 1) * (leadsOverBacking && roles[trackIndex] === "melody" ? MELODY_CHORD_WEIGHT : 1);
                                 slices[first + i].weights[pc] += share * forChords;
                                 if (backsChords[trackIndex]) {
                                     backingSlices[first + i].weights[pc] += share * forChords;
